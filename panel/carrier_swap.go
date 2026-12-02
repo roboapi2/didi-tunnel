@@ -116,11 +116,6 @@ func resolveSwapTunnel(id int) (swapTunnel, error) {
 		return swapTunnel{}, errSwapForeign
 	}
 	if id <= 0 {
-		// A hub with only per-peer units shows that peer as its "main" card.
-		if m := perPeerUnitRe.FindStringSubmatch(st.FrpSvc); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			return resolveSwapTunnel(n)
-		}
 		if !isMainUnit(st.FrpSvc) {
 			return swapTunnel{}, fmt.Errorf("no tunnel on this server yet")
 		}
@@ -144,7 +139,10 @@ func resolveSwapTunnel(id int) (swapTunnel, error) {
 }
 
 func mainSwapTunnel(st tunnelStatus, legacy *peerRecord) swapTunnel {
-	t := swapTunnel{ID: 0, Name: xrayOr(linkLabel("main"), "Main tunnel"), Main: true, rec: legacy}
+	t := swapTunnel{ID: 0, Name: firstTunnelName(st.RemotePub), Main: true, rec: legacy}
+	if legacy != nil && legacy.Name != "" {
+		t.Name = legacy.Name
+	}
 	t.Port = st.BindPort
 	if t.Port <= 0 {
 		t.Port = st.FrpPort
@@ -374,7 +372,7 @@ func swapLocal(t swapTunnel, to carrierChoice) (string, error) {
 		return "", fmt.Errorf("%s needs GRE, and this tunnel was set up without it", carrierLabel(to))
 	}
 	if t.Main {
-		out, err := switchTunnelEngineWith(to.Engine, to.Transport, engineOpts{Ports: t.Ports, Raw: t.Raw})
+		out, err := switchTunnelEngineWith(to.Engine, to.Transport, engineOpts{Ports: t.portsFor(to.Engine), Raw: t.Raw})
 		if err != nil {
 			return out, err
 		}
@@ -397,6 +395,10 @@ func mainUnitFor(to carrierChoice) string {
 func recordCarrier(p *peerRecord, to carrierChoice, svc string) {
 	p.Engine, p.FrpsSvc = to.Engine, svc
 	p.NoGre = to.Engine == "backhaul"
+	if len(p.RawPorts) > 0 {
+		// FRP forwards every port of a range; Backhaul names it by its first
+		p.Ports = numericPortsFor(to.Engine, p.RawPorts)
+	}
 	if to.Engine == "frp" {
 		p.FRPTransport, p.Transport = to.Transport, ""
 		if to.Transport == "tcp" {
@@ -421,7 +423,7 @@ func openCarrierFirewall(port int, to carrierChoice) {
 		}
 		ports = append(ports, q)
 	}
-	allowUFWPorts(ports)
+	allowUFWTunnelPorts(ports)
 }
 
 // updatePeerRecord rewrites one peers.json record.
@@ -434,11 +436,12 @@ func updatePeerRecord(id int, fn func(p *peerRecord)) error {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return err
 	}
-	var peers []peerRecord
-	if raw, ok := doc["peers"]; ok {
-		if err := json.Unmarshal(raw, &peers); err != nil {
-			return err
-		}
+	peers, skipped, err := decodePeers(data)
+	if err != nil {
+		return err
+	}
+	if len(skipped) > 0 { // writing would drop them
+		return fmt.Errorf("peers.json has records that cannot be read: %s", strings.Join(skipped, "; "))
 	}
 	found := false
 	for i := range peers {
@@ -459,7 +462,7 @@ func updatePeerRecord(id int, fn func(p *peerRecord)) error {
 	if err != nil {
 		return err
 	}
-	if err := writeTokenFile(peersFile(), append(out, '\n')); err != nil {
+	if err := savePeersFile(append(out, '\n')); err != nil {
 		return err
 	}
 	invalidatePeerIfsCache()
@@ -547,8 +550,8 @@ func switchPeerCarrier(p peerRecord, to carrierChoice) (string, error) {
 		if err := writeEngineFile(frpDir, frpSvc+".toml", frpsServerToml(p.FrpPort, token)); err != nil {
 			return out.String(), tx.rollback(err)
 		}
-		if err := writeUnitFile(unitPath, engineUnit("FRP Server Service (peer "+strconv.Itoa(id)+")", after,
-			engineBinaryPath("frps")+" -c "+conf)); err != nil {
+		if err := writeUnitFile(unitPath, frpUnitFixed(engineUnit("FRP Server Service (peer "+strconv.Itoa(id)+")", after,
+			engineBinaryPath("frps")+" -c "+conf), hostMemMB())); err != nil {
 			return out.String(), tx.rollback(err)
 		}
 	default:
@@ -615,10 +618,10 @@ kcpBindPort = %d
 quicBindPort = %d
 auth.method = "token"
 auth.token = %q
-%stransport.tcpKeepalive = 15
+%s%stransport.tcpKeepalive = 15
 transport.heartbeatTimeout = 45
 transport.maxPoolCount = %d
-`, port, port, quic, token, tcpMuxTomlLines(), maxPool)
+`, port, port, quic, token, frpLogTomlLines(), tcpMuxTomlLines(), maxPool)
 }
 
 func engineUnit(desc, after, exec string) string {
@@ -626,6 +629,7 @@ func engineUnit(desc, after, exec string) string {
 Description=%s
 After=network.target network-online.target%s
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -796,6 +800,7 @@ type tunnelLink struct {
 	LastURL    string `json:"last_url,omitempty"`
 	TLSPin     string `json:"tls_pin,omitempty"`
 	Seen       string `json:"seen,omitempty"`
+	FrpVersion string `json:"frp_version,omitempty"` // the frp that server runs, as it last said
 }
 
 func tunnelLinksPath() string { return filepath.Join(configDir, "tunnel_links.json") }
@@ -825,6 +830,47 @@ func updateTunnelLink(id int, fn func(l *tunnelLink)) {
 	m[id] = l
 	if data, err := json.MarshalIndent(m, "", "  "); err == nil {
 		_ = os.WriteFile(tunnelLinksPath(), data, 0600)
+	}
+}
+
+// pruneTunnelLinks drops the records of peers that are gone (removed, or
+// renumbered by a move), with their pinned certificate and last address. It
+// does nothing when peers.json cannot be read: that is not "no peers".
+func pruneTunnelLinks() {
+	keep := map[int]bool{}
+	data, err := os.ReadFile(peersFile())
+	if err == nil {
+		recs, skipped, derr := decodePeers(data)
+		if derr != nil || len(skipped) > 0 { // unknown ids: forget nothing
+			return
+		}
+		for _, p := range recs {
+			keep[p.ID] = true
+		}
+	} else if !os.IsNotExist(err) {
+		return
+	}
+	tunnelLinksMu.Lock()
+	defer tunnelLinksMu.Unlock()
+	if _, err := os.Stat(tunnelLinksPath()); err != nil {
+		return
+	}
+	m := readTunnelLinksLocked()
+	n := len(m)
+	for id := range m {
+		if !keep[id] {
+			delete(m, id)
+		}
+	}
+	if len(m) == n {
+		return
+	}
+	if len(m) == 0 {
+		_ = os.Remove(tunnelLinksPath())
+		return
+	}
+	if out, err := json.MarshalIndent(m, "", "  "); err == nil {
+		_ = os.WriteFile(tunnelLinksPath(), out, 0600)
 	}
 }
 
@@ -865,6 +911,31 @@ func tunnelPeerBases(t swapTunnel, l tunnelLink) []string {
 	return out
 }
 
+// tunnelPinnedTLS is the TLS client config for a tunnel's foreign panel: its
+// certificate is self-signed, so it is pinned (trust on first use) instead of
+// verified against a CA.
+func tunnelPinnedTLS(id int, pin string) *tls.Config {
+	return &tls.Config{
+		InsecureSkipVerify: true, // checked against the pin below (trust on first use)
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) == 0 {
+				return errors.New("no TLS certificate")
+			}
+			sum := sha256.Sum256(raw[0])
+			got := hex.EncodeToString(sum[:])
+			if pin == "" {
+				pin = got
+				updateTunnelLink(id, func(x *tunnelLink) { x.TLSPin = got })
+				return nil
+			}
+			if subtle.ConstantTimeCompare([]byte(pin), []byte(got)) != 1 {
+				return errors.New("foreign panel TLS certificate changed (pinned fingerprint does not match)")
+			}
+			return nil
+		},
+	}
+}
+
 func tunnelPeerCall(t swapTunnel, method, path string, payload any, timeout time.Duration) ([]byte, error) {
 	var body []byte
 	if payload != nil {
@@ -884,35 +955,31 @@ func tunnelPeerCall(t swapTunnel, method, path string, payload any, timeout time
 		return nil, errNoPeerLink
 	}
 	l := loadTunnelLinks()[t.ID]
-	pin := l.TLSPin
+	// the node channel first, when both servers belong to one central (node_peer.go)
+	var lastErr error
+	for _, sec := range secrets {
+		st, data, ok := peerChannel([]string{t.RemotePub, l.PublicIP}, method, path, sec, body, timeout)
+		if !ok {
+			break
+		}
+		if st >= 200 && st < 300 && json.Valid(data) {
+			return data, nil
+		}
+		lastErr = fmt.Errorf("foreign panel answered HTTP %d over the node channel: %s", st, truncateForError(data))
+		if st != http.StatusNotFound {
+			break // the secret was right; another one will not help
+		}
+	}
 	tr := &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true, // checked against the pin below (trust on first use)
-			VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-				if len(raw) == 0 {
-					return errors.New("no TLS certificate")
-				}
-				sum := sha256.Sum256(raw[0])
-				got := hex.EncodeToString(sum[:])
-				if pin == "" {
-					pin = got
-					updateTunnelLink(t.ID, func(x *tunnelLink) { x.TLSPin = got })
-					return nil
-				}
-				if subtle.ConstantTimeCompare([]byte(pin), []byte(got)) != 1 {
-					return errors.New("foreign panel TLS certificate changed (pinned fingerprint does not match)")
-				}
-				return nil
-			},
-		},
+		DialContext:     (&net.Dialer{Timeout: peerDialTimeout}).DialContext,
+		TLSClientConfig: tunnelPinnedTLS(t.ID, l.TLSPin),
 	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Timeout: timeout, Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	var lastErr error
 	dead := map[string]bool{}
-	for _, base := range tunnelPeerBases(t, l) {
+	// an address that did not connect lately goes last (peerreach.go)
+	for _, base := range peerOrderURLs(tunnelPeerBases(t, l)) {
 		host := base
 		if i := strings.Index(base, "://"); i >= 0 {
 			host = base[i+3:]
@@ -937,8 +1004,12 @@ func tunnelPeerCall(t swapTunnel, method, path string, payload any, timeout time
 				if errors.As(err, &ne) || strings.Contains(err.Error(), "refused") {
 					dead[host] = true
 				}
+				if peerConnectFailed(err) {
+					peerMarkDown(peerHostKey(base))
+				}
 				break
 			}
+			peerMarkUp(peerHostKey(base))
 			data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
 			cancel()
@@ -1017,11 +1088,14 @@ func tunnelHandshake(w http.ResponseWriter, id int, req PeerHandshakeRequest) {
 		if ip := CleanHost(req.PublicIP); ip != "" {
 			l.PublicIP = ip
 		}
+		if v := cleanFrpVersion(req.FrpVersion); v != "" {
+			l.FrpVersion = v
+		}
 		l.Seen = time.Now().Format(time.RFC3339)
 	})
 	writeJSON(w, map[string]any{
 		"status": "ok", "role": "master", "version": panelVersion, "timestamp": time.Now().Unix(),
-		"base_path": strings.Trim(cfg.BasePath, "/"), "panel_port": cfg.Port,
+		"base_path": strings.Trim(cfg.BasePath, "/"), "panel_port": cfg.Port, "frp_version": localFrpVersion(),
 	})
 }
 
@@ -1043,6 +1117,7 @@ type swapJob struct {
 	Error    string     `json:"error,omitempty"`
 	Note     string     `json:"note,omitempty"`
 	Bundle   string     `json:"bundle,omitempty"`
+	Back     bool       `json:"back,omitempty"` // both servers were put back on the old carrier
 	Steps    []swapStep `json:"steps"`
 	Started  string     `json:"started"`
 	Finished string     `json:"finished,omitempty"`
@@ -1129,7 +1204,7 @@ func swapLinked(t swapTunnel, to carrierChoice) bool {
 }
 
 func (t swapTunnel) foreignRequest(to carrierChoice) peerSwapRequest {
-	return peerSwapRequest{Engine: to.Engine, Transport: to.Transport, Port: t.Port, Ports: t.Ports, Raw: t.Raw,
+	return peerSwapRequest{Engine: to.Engine, Transport: to.Transport, Port: t.Port, Ports: t.portsFor(to.Engine), Raw: t.Raw,
 		Remote: t.LocalPub, PeerGre: t.LocalGre, DelayMs: int(swapForeignWait / time.Millisecond)}
 }
 
@@ -1288,6 +1363,9 @@ func runSwap(j *swapJob, t swapTunnel, to carrierChoice, manual bool) {
 		return
 	}
 	saveSwapState(t.ID, from.ID())
+	swapJobsMu.Lock()
+	j.Back = ferr == nil
+	swapJobsMu.Unlock()
 	if ok, _ := waitLinked(t, from, swapRevertWait, false); ok {
 		j.step("revert", "ok", "")
 		j.finish("reverted", why)
@@ -1314,7 +1392,16 @@ func swapBundle(t swapTunnel, to carrierChoice) string {
 	case "gre-backhaul":
 		return MakeGreBackhaulBundle(t.LocalPub, t.Port, t.LocalGre, t.PeerGre, tr, t.Token, t.Raw)
 	}
-	return MakeBundle(t.LocalPub, t.Port, t.LocalGre, t.PeerGre, t.Token, t.Ports, to.Transport)
+	return MakeBundle(t.LocalPub, t.Port, t.LocalGre, t.PeerGre, t.Token, t.portsFor(to.Engine), to.Transport)
+}
+
+// portsFor is the numeric port list for the engine a swap moves to: FRP
+// forwards every port of a Backhaul range on its own.
+func (t swapTunnel) portsFor(engine string) []int {
+	if len(t.Raw) == 0 {
+		return t.Ports
+	}
+	return numericPortsFor(engine, t.Raw)
 }
 
 // ---- HTTP ----

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -164,6 +165,13 @@ func cloneClusterConfig(c ClusterConfig) ClusterConfig {
 	}
 	out.Hubs = append([]HubPeer(nil), c.Hubs...)
 	out.DNS.Records = append([]string(nil), c.DNS.Records...)
+	out.DNS.Order = append([]string(nil), c.DNS.Order...)
+	out.DNS.Owned = append([]string(nil), c.DNS.Owned...)
+	out.DNS.HubWeights = maps.Clone(c.DNS.HubWeights)
+	if c.DNS.TunnelID != nil {
+		id := *c.DNS.TunnelID
+		out.DNS.TunnelID = &id
+	}
 	return out
 }
 
@@ -277,7 +285,14 @@ func saveClusterConfig(c ClusterConfig) error {
 }
 
 // updateClusterConfig applies fn to the latest config and saves it.
+// clusterUpdMu makes each load-change-save one step: the DNS loop, the hub
+// channel and the API change cluster.json at the same time, and without it one
+// of two changes made together was lost.
+var clusterUpdMu sync.Mutex
+
 func updateClusterConfig(fn func(c *ClusterConfig) error) (ClusterConfig, error) {
+	clusterUpdMu.Lock()
+	defer clusterUpdMu.Unlock()
 	c := loadClusterConfig()
 	if err := fn(&c); err != nil {
 		return c, err
@@ -421,7 +436,7 @@ func lbLinkName(l lbLink) string {
 		return l.Name
 	}
 	if l.ID == mainTunnelID {
-		return xrayOr(linkLabel("main"), "Main tunnel")
+		return firstTunnelName(l.Remote)
 	}
 	return fmt.Sprintf("peer-%d", l.ID)
 }
@@ -534,21 +549,35 @@ type lbMemberInfo struct {
 // lbSessionOf finds the link's control session among the host's sockets.
 // Sessions from loopback (the WSS front relaying to frps) count, but the
 // remote reported is a real one when there is any.
-func lbSessionOf(socks []sockInfo, ctrlPort int) (bool, string) {
-	if ctrlPort <= 0 {
+//
+// A session on the link's own control port is its own. Its neighbours (port+2,
+// port-2) may belong to another link: there a session counts only when it comes
+// from this link's foreign server, or when no other link can own that port.
+func lbSessionOf(socks []sockInfo, l lbLink, all []lbLink) (bool, string) {
+	if l.CtrlPort <= 0 {
 		return false, ""
 	}
-	ports := map[uint16]bool{}
-	for _, p := range controlPorts(ctrlPort) {
-		ports[uint16(p)] = true
+	ports := controlPorts(l.CtrlPort)
+	ctrl := make([]int, 0, len(all))
+	for _, o := range all {
+		if o.CtrlPort > 0 {
+			ctrl = append(ctrl, o.CtrlPort)
+		}
 	}
+	owners := portOwners(ctrl)
 	found, remote := false, ""
 	for _, s := range socks {
-		if s.Proto != "tcp" || s.State != sockEstablished || !ports[s.Local.Port()] {
+		p := int(s.Local.Port())
+		if s.Proto != "tcp" || s.State != sockEstablished || !hasInt(ports, p) {
+			continue
+		}
+		a := s.Remote.Addr()
+		mine := a.String() == normHost(l.Remote) || (l.PeerGre != "" && a.String() == l.PeerGre)
+		if p != l.CtrlPort && !mine && (hasInt(ctrl, p) || owners[p] > 1) {
 			continue
 		}
 		found = true
-		if a := s.Remote.Addr(); !a.IsLoopback() && remote == "" {
+		if !a.IsLoopback() && (remote == "" || mine) {
 			remote = a.String()
 		}
 	}
@@ -698,9 +727,13 @@ func clusterTick(now time.Time) (idle bool) {
 	listen := lbListening(socks)
 
 	// Links whose ports include a pool port join that pool by themselves.
-	if joined := lbAutoJoin(&cfg, links); joined {
-		if err := saveClusterConfig(cfg); err != nil {
+	if lbAutoJoin(&cfg, links, false) {
+		// on the latest config: a setting saved meanwhile is not undone
+		n, err := updateClusterConfig(func(x *ClusterConfig) error { lbAutoJoin(x, links, true); return nil })
+		if err != nil {
 			clusterEventf("error", "Cannot save cluster.json: %v", err)
+		} else {
+			cfg = n
 		}
 	}
 
@@ -711,7 +744,7 @@ func clusterTick(now time.Time) (idle bool) {
 	var pingList []string
 	sess := map[int]bool{}
 	for _, l := range links {
-		s, remote := lbSessionOf(socks, l.CtrlPort)
+		s, remote := lbSessionOf(socks, l, links)
 		if !s && (l.Transport == "kcp" || l.Transport == "quic" || l.Transport == "udp") {
 			// UDP transports hold no TCP session: use the snapshot's verdict.
 			s = l.SnapHealth == stateHealthy || l.SnapHealth == stateDegraded
@@ -1096,7 +1129,7 @@ func poolAlert(label, from, to, where string) {
 
 // lbAutoJoin adds every link whose ports include a pool port to that pool
 // (unless it was removed from it by hand). It reports a change.
-func lbAutoJoin(c *ClusterConfig, links []lbLink) bool {
+func lbAutoJoin(c *ClusterConfig, links []lbLink, say bool) bool {
 	changed := false
 	for i := range c.Pools {
 		p := &c.Pools[i]
@@ -1108,7 +1141,9 @@ func lbAutoJoin(c *ClusterConfig, links []lbLink) bool {
 				continue
 			}
 			p.Members = append(p.Members, LBMember{Link: l.ID, Remote: l.Remote, Weight: 1, Priority: nextPriority(*p)})
-			clusterEventf("info", "%s joined %s (its ports include %d).", lbLinkName(l), poolLabel(*p), p.Port)
+			if say {
+				clusterEventf("info", "%s joined %s (its ports include %d).", lbLinkName(l), poolLabel(*p), p.Port)
+			}
 			changed = true
 		}
 	}
@@ -1169,6 +1204,12 @@ type memberStatus struct {
 
 func handleClusterStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := loadClusterConfig()
+	// dnsView describes this hub (meshSelfBeat), which takes clusterRT.mu itself:
+	// built before this handler holds it, or the status request never returns.
+	dns := dnsView(cfg)
+	// every tunnel of this hub with its traffic, pool or not (the map draws
+	// a line as soon as a tunnel is up)
+	tunnels := meshLinksOf(lbSnapshot())
 	rt := clusterRT
 	rt.mu.Lock()
 	links := append([]lbLinkView(nil), rt.view...)
@@ -1213,12 +1254,13 @@ func handleClusterStatus(w http.ResponseWriter, r *http.Request) {
 		"hub_forward": cfg.HubForward,
 		"pools":       pools,
 		"links":       links,
+		"tunnels":     tunnels,
 		"warnings":    append([]string(nil), rt.warnings...),
 		"apply_error": rt.applyErr,
 		"icmp":        rt.icmpOK,
 		"events":      clusterEvents(60),
 		"hubs":        meshView(cfg),
-		"dns":         dnsView(cfg),
+		"dns":         dns,
 		"joined_hubs": joinedHubsView(),
 	}
 	if !rt.appliedAt.IsZero() {
@@ -1328,6 +1370,16 @@ func validatePool(c ClusterConfig, p LBPool, skip int) (string, string) {
 	}
 	if p.Port == cfg.Port {
 		return "E-CLUSTER-03", fmt.Sprintf("port %d is the panel's own port", p.Port)
+	}
+	// a pool spreads tunnels' user ports; anything else Hashem binds there
+	// (ports_registry.go) cannot be shared
+	claims := hashemPortClaims()
+	for _, proto := range lbProtos(p.Proto) {
+		if owner := claimOwner(claims, proto, p.Port, func(c portClaim) bool {
+			return c.Kind == claimPeer || c.Kind == claimPool || c.Kind == claimRelay
+		}); owner != "" {
+			return "E-CLUSTER-03", fmt.Sprintf("port %d is already used by %s", p.Port, owner)
+		}
 	}
 	for _, l := range lbLinksFrom(lbSnapshot()) {
 		if hasInt(controlPorts(l.CtrlPort), p.Port) {
@@ -1772,7 +1824,7 @@ func cliCluster(args []string) int {
 			fmt.Printf("  - %s (%s) %s\n", h.Name, h.ID, h.PublicIP)
 		}
 		if cfg.DNS.Enabled {
-			fmt.Printf("DNS failover: %s on %s\n", cfg.DNS.Name, cfg.DNS.Provider)
+			fmt.Printf("DNS failover: %s on %s, mode %s\n", cfg.DNS.Name, cfg.DNS.Provider, dnsMode(cfg.DNS))
 		}
 		fmt.Println("Live state:   the panel's Cluster tab, or: curl the panel's /api/cluster/status")
 		return 0
@@ -1958,7 +2010,7 @@ func cliClusterPool(args []string) int {
 				for _, f := range strings.Split(s, ",") {
 					id, err := strconv.Atoi(strings.TrimSpace(f))
 					if err != nil {
-						fmt.Println("[!] --links takes link ids: 0 is the main tunnel, N is peer N")
+						fmt.Println("[!] --links takes link ids: 0 is the tunnel made in Setup, N is peer N")
 						return 1
 					}
 					p.Members = append(p.Members, LBMember{Link: id, Weight: 1, Priority: len(p.Members)})

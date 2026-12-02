@@ -28,7 +28,9 @@ type watchdogConfig struct {
 	TGBotToken        string `json:"tg_bot_token"`
 	TGChatID          string `json:"tg_chat_id"`
 	TGRoute           string `json:"tg_route"`
-	TGTunnelPort      int    `json:"tg_tunnel_port"`
+	TGTunnelPort      int    `json:"tg_tunnel_port"` // the local SOCKS5 port (hashem.sh reads it); the panel sets it for a chosen tunnel
+	TGTunnelID        *int   `json:"tg_tunnel_id,omitempty"`
+	TGOneBot          bool   `json:"tg_one_bot,omitempty"` // tgMigrateOneBot has run
 	BackupEveryHours  int    `json:"backup_every_hours"`
 	BackupDailyAt     string `json:"backup_daily_at"`
 	LastCheck         string `json:"last_check"`
@@ -46,28 +48,35 @@ type backupItem struct {
 }
 
 type watchdogStatusResponse struct {
-	Enabled           bool         `json:"enabled"`
-	Status            string       `json:"status"`
-	CheckResult       string       `json:"check_result"`
-	LastCheck         string       `json:"last_check"`
-	ConsecFails       int          `json:"consec_fails"`
-	FailThreshold     int          `json:"fail_threshold"`
-	AutoRestart       bool         `json:"auto_restart"`
-	RestartEveryHours int          `json:"restart_every_hours"`
-	LastRestart       int64        `json:"last_restart"`
-	LastRestartDate   string       `json:"last_restart_date"`
-	NextRestartHuman  string       `json:"next_restart_human"`
-	TGBotTokenMasked  string       `json:"tg_bot_token_masked"`
-	TGChatID          string       `json:"tg_chat_id"`
-	TGRoute           string       `json:"tg_route"`
-	TGTunnelPort      int          `json:"tg_tunnel_port"`
-	ScheduleMode      string       `json:"schedule_mode"`
-	BackupEveryHours  int          `json:"backup_every_hours"`
-	BackupDailyAt     string       `json:"backup_daily_at"`
-	ScheduleHuman     string       `json:"schedule_human"`
-	Backups           []backupItem `json:"backups"`
-	TunnelPorts       []int        `json:"tunnel_ports"`
-	RecentEvents      []errEvent   `json:"recent_events"`
+	Enabled           bool           `json:"enabled"`
+	Status            string         `json:"status"`
+	CheckResult       string         `json:"check_result"`
+	LastCheck         string         `json:"last_check"`
+	ConsecFails       int            `json:"consec_fails"`
+	FailThreshold     int            `json:"fail_threshold"`
+	AutoRestart       bool           `json:"auto_restart"`
+	RestartEveryHours int            `json:"restart_every_hours"`
+	LastRestart       int64          `json:"last_restart"`
+	LastRestartDate   string         `json:"last_restart_date"`
+	NextRestartHuman  string         `json:"next_restart_human"`
+	TGBotTokenMasked  string         `json:"tg_bot_token_masked"`
+	TGChatID          string         `json:"tg_chat_id"`
+	TGBot             string         `json:"tg_bot,omitempty"` // the bot's username, when it is running
+	TGReady           bool           `json:"tg_ready"`         // alerts have a bot and someone to go to
+	TGReceivers       int            `json:"tg_receivers"`     // how many chats get them
+	TGRoute           string         `json:"tg_route"`
+	TGTunnelPort      int            `json:"tg_tunnel_port"`
+	TGTunnelID        *int           `json:"tg_tunnel_id"`
+	Tunnels           []tunnelChoice `json:"tunnels"`
+	ScheduleMode      string         `json:"schedule_mode"`
+	BackupEveryHours  int            `json:"backup_every_hours"`
+	BackupDailyAt     string         `json:"backup_daily_at"`
+	ScheduleHuman     string         `json:"schedule_human"`
+	Backups           []backupItem   `json:"backups"`
+	TunnelPorts       []int          `json:"tunnel_ports"`
+	RecentEvents      []errEvent     `json:"recent_events"`
+	WatchedByPanel    bool           `json:"watched_by_panel"` // the panel checks every tunnel (watchdog_links.go)
+	Links             []wdLink       `json:"links,omitempty"`  // each tunnel's watchdog state
 }
 
 type watchdogPostRequest struct {
@@ -76,6 +85,7 @@ type watchdogPostRequest struct {
 	ChatID       string `json:"chat_id,omitempty"`
 	Route        string `json:"route,omitempty"`
 	TunnelPort   int    `json:"tunnel_port,omitempty"`
+	TunnelID     *int   `json:"tunnel_id,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	Hours        int    `json:"hours,omitempty"`
 	At           string `json:"at,omitempty"`
@@ -94,7 +104,7 @@ func loadWatchdogConfig() watchdogConfig {
 		Enabled:       false,
 		IntervalSec:   60,
 		FailThreshold: 2,
-		TGRoute:       "direct",
+		TGRoute:       "auto",
 	}
 	data, err := os.ReadFile(watchdogConfigPath())
 	if err != nil {
@@ -111,12 +121,13 @@ func loadWatchdogConfig() watchdogConfig {
 		c.FailThreshold = 2
 	}
 	if c.TGRoute == "" {
-		c.TGRoute = "direct"
+		c.TGRoute = "auto"
 	}
 	return c
 }
 
 func saveWatchdogConfig(c watchdogConfig) error {
+	c.TGOneBot = true
 	_ = os.MkdirAll(configDir, 0700)
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
@@ -206,7 +217,7 @@ func listBackups() []backupItem {
 func collectTunnelPorts() []int {
 	ports := currentLocal().ProxyPorts
 	for _, p := range loadPeers() {
-		ports = append(ports, p.Ports...)
+		ports = append(ports, peerUserPorts(p)...) // a Backhaul range: every port of it
 	}
 	return uniqInts(ports)
 }
@@ -278,7 +289,12 @@ func handleWatchdogGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := loadWatchdogConfig()
-	checkResult, _ := runWatchdogCmd("watchdog", "check")
+	// On an Iran server the panel watches every tunnel (watchdog_links.go);
+	// hashem.sh's check looks at the first tunnel only.
+	checkResult, links, byPanel := watchdogPanelResult()
+	if !byPanel {
+		checkResult, _ = runWatchdogCmd("watchdog", "check")
+	}
 
 	status := "disabled"
 	if c.Enabled {
@@ -308,10 +324,15 @@ func handleWatchdogGet(w http.ResponseWriter, r *http.Request) {
 		LastRestart:       c.LastRestart,
 		LastRestartDate:   c.LastRestartDate,
 		NextRestartHuman:  formatRestartSchedule(c),
-		TGBotTokenMasked:  maskBotToken(c.TGBotToken),
+		TGBotTokenMasked:  maskBotToken(tgToken(c)),
 		TGChatID:          c.TGChatID,
+		TGBot:             tgBotUsername(),
+		TGReady:           tgAlertReady(),
+		TGReceivers:       len(tgReceivers(c)),
 		TGRoute:           c.TGRoute,
 		TGTunnelPort:      c.TGTunnelPort,
+		TGTunnelID:        c.TGTunnelID,
+		Tunnels:           tunnelChoices(),
 		ScheduleMode:      mode,
 		BackupEveryHours:  c.BackupEveryHours,
 		BackupDailyAt:     c.BackupDailyAt,
@@ -319,6 +340,8 @@ func handleWatchdogGet(w http.ResponseWriter, r *http.Request) {
 		Backups:           listBackups(),
 		TunnelPorts:       collectTunnelPorts(),
 		RecentEvents:      collectWatchdogEvents(),
+		WatchedByPanel:    byPanel,
+		Links:             links,
 	}
 
 	writeJSON(w, resp)
@@ -393,16 +416,35 @@ func handleWatchdogPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"status": "ok", "detail": "Watchdog disabled"})
 
 	case "test":
-		out, err := runWatchdogCmd("watchdog", "test")
+		// On the tunnel route say first whether the port is a working SOCKS5
+		// proxy: curl alone only reports a timeout.
+		if wc := loadWatchdogConfig(); wc.TGRoute == "tunnel" && (wc.TGTunnelID != nil || wc.TGTunnelPort > 0) {
+			port, perr := routePort(wc.TGTunnelID, wc.TGTunnelPort)
+			if perr != nil {
+				recordError("E-WD-05", "watchdog", "Telegram test failed: "+perr.Error())
+				writeAPIError(w, r, "E-WD-05", perr.Error())
+				return
+			}
+			if ok, _, why := probeRoute(wc.TGTunnelID, port, "api.telegram.org"); !ok {
+				recordError("E-WD-05", "watchdog", "Telegram test failed: "+why)
+				writeAPIError(w, r, "E-WD-05", why)
+				return
+			}
+		}
+		n, err := sendTelegramCount(loadWatchdogConfig(), "✅ Hashem watchdog test OK")
 		if err != nil {
+			// Telegram's own answer (a bad token or chat) is not a route problem
 			code := "E-WD-02"
-			lower := strings.ToLower(out)
-			if strings.Contains(lower, "socks") || strings.Contains(lower, "route") || strings.Contains(lower, "tunnel") {
+			if strings.Contains(err.Error(), "telegram tunnel route") {
 				code = "E-WD-05"
 			}
-			recordError(code, "watchdog", "Telegram test failed: "+out)
-			writeAPIError(w, r, code, out)
+			recordError(code, "watchdog", "Telegram test failed: "+err.Error())
+			writeAPIError(w, r, code, err.Error())
 			return
+		}
+		out := fmt.Sprintf("Telegram test message sent to %d chat(s)", n)
+		if key, name := tgVia(); key != "" && key != "direct" {
+			out += " through " + name
 		}
 		recordError("E-WD-00", "watchdog", "Telegram test message sent successfully")
 		writeJSON(w, map[string]string{"status": "ok", "detail": out})
@@ -447,16 +489,15 @@ func handleWatchdogPost(w http.ResponseWriter, r *http.Request) {
 		if id := strings.TrimSpace(body.ChatID); id != "" {
 			c.TGChatID = id
 		}
-		if body.Route == "direct" || body.Route == "tunnel" {
-			c.TGRoute = body.Route
-		}
-		if body.TunnelPort > 0 && body.TunnelPort <= 65535 {
-			c.TGTunnelPort = body.TunnelPort
+		if err := tgSetRoute(&c, body.Route, body.TunnelID, body.TunnelPort); err != nil {
+			writeAPIError(w, r, "E-WD-01", err.Error())
+			return
 		}
 		if err := saveWatchdogConfig(c); err != nil {
 			writeAPIError(w, r, "E-WD-01", "failed to save config: "+err.Error())
 			return
 		}
+		tgGoodReset()
 		recordError("E-WD-00", "watchdog", "Telegram settings updated")
 		writeJSON(w, map[string]string{"status": "ok", "detail": "Telegram settings saved"})
 

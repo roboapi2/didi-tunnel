@@ -8,7 +8,7 @@ import (
 )
 
 func TestCommunityAllFeaturesIncluded(t *testing.T) {
-    features := []string{"bagher","frp_ssh","cluster","sentinel","backhaul","xray","spoof","limits","watchdog","benchmark","diagnostics","performance","pathtest"}
+    features := []string{"bagher","frp_ssh","cluster","sentinel","backhaul","xray","spoof","limits","watchdog","benchmark","diagnostics","performance","pathtest", "customers", "autopilot", "telegram_bot"}
     for _, f := range features {
         if !HasFeature(f) || !hasPro(f) { t.Errorf("%s not included",f) }
         w := httptest.NewRecorder()

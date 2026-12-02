@@ -193,7 +193,7 @@ func verifyLicenseKey(token string) (*LicensePayload, error) {
 
 	now := time.Now().Unix()
 	if payload.ExpiresAt > 0 && now > payload.ExpiresAt {
-		return nil, fmt.Errorf("license expired on %s", time.Unix(payload.ExpiresAt, 0).Format("2006-01-02 15:04:05 UTC"))
+		return nil, fmt.Errorf("license expired on %s", time.Unix(payload.ExpiresAt, 0).UTC().Format("2006-01-02 15:04:05 UTC"))
 	}
 
 	mHash := getMachineHash()
@@ -207,75 +207,11 @@ func verifyLicenseKey(token string) (*LicensePayload, error) {
 }
 
 func loadLicenseFromDisk() {
-	return // No activation or disk license required.
-
-	var keyData []byte
-	for _, p := range licenseKeyPaths() {
-		if d, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(d)) > 0 {
-			keyData = d
-			break
-		}
-	}
-
-	if (len(bytes.TrimSpace(keyData)) == 0) && strings.TrimSpace(cfg.LicenseKey) != "" {
-		keyData = []byte(strings.TrimSpace(cfg.LicenseKey))
-	}
-
-	activeLicenseMu.Lock()
-	defer activeLicenseMu.Unlock()
-	licenseCheckedAt = time.Now()
-
-	if len(bytes.TrimSpace(keyData)) == 0 {
-		activeLicense = nil
-		return
-	}
-
-	keyStr := strings.TrimSpace(string(keyData))
-	payload, err := verifyLicenseKey(keyStr)
-	if err == nil {
-		activeLicense = payload
-		_ = os.MkdirAll(configDir, 0755)
-		_ = os.WriteFile(filepath.Join(configDir, "license.key"), []byte(keyStr), 0600)
-		_ = os.MkdirAll("/etc/hashem", 0755)
-		_ = os.WriteFile("/etc/hashem/license.key", []byte(keyStr), 0600)
-		// Never save before loadOrInit() has populated cfg: saving a
-		// zero-value cfg drops TOTP, terminal and TLS settings.
-		if cfgLoaded.Load() && cfg.LicenseKey != keyStr {
-			cfg.LicenseKey = keyStr
-			saveCfg()
-		}
-	} else {
-		activeLicense = nil
-	}
+	// Didi Community does not require activation.
 }
 
 func HasFeature(feature string) bool {
-	return true // Community edition: every feature is included.
-
-	activeLicenseMu.RLock()
-	lic := activeLicense
-	lastCheck := licenseCheckedAt
-	activeLicenseMu.RUnlock()
-
-	if lic == nil && time.Since(lastCheck) > 30*time.Second {
-		loadLicenseFromDisk()
-		activeLicenseMu.RLock()
-		lic = activeLicense
-		activeLicenseMu.RUnlock()
-	}
-
-	if lic == nil {
-		return false
-	}
-	if lic.ExpiresAt > 0 && time.Now().Unix() > lic.ExpiresAt {
-		return false
-	}
-	for _, f := range lic.Features {
-		if f == "*" || f == "all" || strings.EqualFold(f, feature) {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 // Hashem Pro features. Every license that unlocks Bagher (the first Pro
@@ -293,171 +229,62 @@ const (
 	proSpoof       = "spoof"
 	proXray        = "xray"
 	proLimits      = "limits"
+	proCustomers   = "customers"
+	proAutopilot   = "autopilot"
+	proTelegramBot = "telegram_bot"
 )
 
-var proFeatures = []string{proPathTest, proBackhaul, proDiagnostics, proPerformance, proWatchdog, proBenchmark, proSpoof, proXray, proLimits}
+var proFeatures = []string{proPathTest, proBackhaul, proDiagnostics, proPerformance, proWatchdog, proBenchmark, proSpoof, proXray, proLimits, proCustomers, proAutopilot, proTelegramBot}
 
 func hasPro(feature string) bool {
-	return true // Community edition.
-
-	if HasFeature(feature) || HasFeature("bagher") || HasFeature("frp_ssh") {
-		return true
-	}
-	activeLicenseMu.RLock()
-	lic := activeLicense
-	activeLicenseMu.RUnlock()
-	return lic != nil && len(lic.Features) == 0 && (lic.ExpiresAt <= 0 || time.Now().Unix() <= lic.ExpiresAt)
+	return true
 }
 
 // proRequired answers E-LIC-01 and returns true when feature is locked.
 func proRequired(w http.ResponseWriter, r *http.Request, feature, what string) bool {
-	return false // No license gate in Community edition.
-
-	if hasPro(feature) {
-		return false
-	}
-	writeAPIError(w, r, "E-LIC-01", what+" is a Hashem Pro feature: activate a license in Settings (Machine: "+getMachineHash()+")")
-	return true
+	return false
 }
 
 // handleLicenseGet handles GET /api/license.
 func handleLicenseGet(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"edition":"community","is_valid":true,"customer":"Community","expires_at":0,"expires_human":"Always available","features":[]string{"*"},"pro_features":append([]string{"bagher","cluster","sentinel"}, proFeatures...)})
-	return
-
-	activeLicenseMu.RLock()
-	lic := activeLicense
-	activeLicenseMu.RUnlock()
-
-	if lic == nil {
-		loadLicenseFromDisk()
-		activeLicenseMu.RLock()
-		lic = activeLicense
-		activeLicenseMu.RUnlock()
-	}
-
-	mHash := getMachineHash()
-	res := map[string]any{
-		"machine_hash": mHash,
-		"is_valid":     false,
-	}
-
-	if lic != nil {
-		now := time.Now().Unix()
-		if lic.ExpiresAt <= 0 || lic.ExpiresAt > now {
-			res["is_valid"] = true
-			res["customer"] = lic.Customer
-			res["expires_at"] = lic.ExpiresAt
-			if lic.ExpiresAt > 0 {
-				res["expires_human"] = time.Unix(lic.ExpiresAt, 0).Format("2006-01-02 15:04:05 UTC")
-				res["days_remaining"] = int((lic.ExpiresAt - now) / 86400)
-			} else {
-				res["expires_human"] = "Lifetime (Permanent)"
-				res["days_remaining"] = -1
-			}
-			res["features"] = lic.Features
-			var pro []string
-			for _, f := range proFeatures {
-				if hasPro(f) {
-					pro = append(pro, f)
-				}
-			}
-			res["pro_features"] = pro
-		} else {
-			res["error"] = "License expired"
-		}
-	}
-
-	writeJSON(w, res)
+	writeJSON(w, map[string]any{
+		"edition": "community",
+		"is_valid": true,
+		"customer": "Community",
+		"machine_hash": getMachineHash(),
+		"expires_at": 0,
+		"expires_human": "Always available",
+		"days_remaining": -1,
+		"features": []string{"*"},
+		"pro_features": append([]string{"bagher", "cluster", "sentinel"}, proFeatures...),
+	})
 }
 
 // cliLicense implements `gre-panel license [status|deactivate]` so hashem.sh
 // can query and clear the license without going through the authenticated API.
 func cliLicense(args []string) int {
-	if len(args)>0 && args[0]=="check" { return 0 }
-	if len(args)==0 || args[0]=="status" { fmt.Println("Community edition: all features available without a license"); return 0 }
-	if args[0]=="activate" || args[0]=="deactivate" || args[0]=="remove" { fmt.Println("No license required"); return 0 }
-
-	if v := os.Getenv("GRE_PANEL_DIR"); v != "" {
-		configDir = v
-	}
-	loadOrInit()
 	sub := "status"
-	if len(args) > 0 {
-		sub = args[0]
-	}
+	if len(args) > 0 { sub = args[0] }
 	switch sub {
-	case "deactivate", "remove":
-		deactivateLicense()
-		fmt.Println("license removed")
-		return 0
-	case "check": // exit 0 when the Pro feature in args[1] is unlocked (hashem.sh uses it)
-		loadLicenseFromDisk()
-		if len(args) > 1 && hasPro(args[1]) {
-			return 0
-		}
-		return 1
-	case "activate": // verifies the key first: a bad key never replaces a good one
-		key := ""
-		if len(args) > 1 {
-			key = strings.TrimSpace(args[1])
-		}
-		if key == "" {
-			fmt.Fprintln(os.Stderr, "Usage: gre-panel license activate KEY")
-			return 2
-		}
-		body, _ := json.Marshal(map[string]string{"key": key})
-		req, _ := http.NewRequest("POST", "/api/license", bytes.NewReader(body))
-		rr := &licenseStatusWriter{header: http.Header{}}
-		handleLicensePost(rr, req)
-		var res struct {
-			Status   string   `json:"status"`
-			Customer string   `json:"customer"`
-			Features []string `json:"features"`
-			Code     string   `json:"error_code"`
-			Error    string   `json:"error"`
-			Hint     string   `json:"hint"`
-		}
-		_ = json.Unmarshal(rr.body.Bytes(), &res)
-		if res.Status != "ok" {
-			fmt.Fprintf(os.Stderr, "[%s] %s\n", res.Code, res.Error)
-			if res.Hint != "" {
-				fmt.Fprintln(os.Stderr, "Hint: "+res.Hint)
-			}
-			return 1
-		}
-		fmt.Printf("License activated for %s (%s)\n", res.Customer, strings.Join(res.Features, ", "))
-		return 0
+	case "check":
+		if len(args) > 1 { return 0 }
+		return 2
 	case "status":
-		loadLicenseFromDisk()
-		rr := &licenseStatusWriter{header: http.Header{}}
-		handleLicenseGet(rr, nil)
-		if len(args) > 1 && args[1] == "--text" { // for the terminal menu (no jq needed)
-			var v struct {
-				Valid    bool     `json:"is_valid"`
-				Hash     string   `json:"machine_hash"`
-				Customer string   `json:"customer"`
-				Expires  string   `json:"expires_human"`
-				Pro      []string `json:"pro_features"`
-				Error    string   `json:"error"`
-			}
-			_ = json.Unmarshal(rr.body.Bytes(), &v)
-			fmt.Printf("Machine hash: %s\n", v.Hash)
-			switch {
-			case v.Valid:
-				fmt.Printf("Status:       Hashem Pro, active\nCustomer:     %s\nExpires:      %s\nUnlocked:     %s\n", v.Customer, v.Expires, strings.Join(v.Pro, ", "))
-			case v.Error != "":
-				fmt.Printf("Status:       not active (%s)\n", v.Error)
-			default:
-				fmt.Println("Status:       Free edition (no license)")
-			}
-			return 0
+		if len(args) > 1 && args[1] == "--text" {
+			fmt.Println("Didi Tunnel Community: all features included; no activation required")
+		} else {
+			rr := &licenseStatusWriter{header: http.Header{}}
+			handleLicenseGet(rr, nil)
+			fmt.Println(strings.TrimSpace(rr.body.String()))
 		}
-		fmt.Println(strings.TrimSpace(rr.body.String()))
 		return 0
+	case "activate", "deactivate", "remove":
+		fmt.Println("No activation required")
+		return 0
+	default:
+		fmt.Fprintln(os.Stderr, "Usage: gre-panel license [status|check FEATURE]")
+		return 2
 	}
-	fmt.Fprintln(os.Stderr, "Usage: gre-panel license [status [--text] | activate KEY | deactivate | check FEATURE]")
-	return 2
 }
 
 // licenseStatusWriter captures handleLicenseGet's JSON for the CLI.
@@ -488,53 +315,5 @@ func licenseErrCode(err error) string {
 
 // handleLicensePost handles POST /api/license.
 func handleLicensePost(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"status":"ok","edition":"community","message":"No activation required"})
-	return
-
-	var req struct {
-		Key string `json:"key"`
-	}
-	// L3: errors go through writeAPIError. WriteHeader before writeJSON sent
-	// no JSON Content-Type and no error_code, so the UI showed raw JSON.
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAPIError(w, r, "E-LIC-02", "invalid JSON")
-		return
-	}
-
-	key := strings.TrimSpace(req.Key)
-	if key == "" {
-		deactivateLicense()
-		writeJSON(w, map[string]any{"status": "deactivated"})
-		return
-	}
-
-	payload, err := verifyLicenseKey(key)
-	if err != nil {
-		writeAPIError(w, r, licenseErrCode(err), err.Error())
-		return
-	}
-
-	_ = os.MkdirAll(configDir, 0755)
-	if err := os.WriteFile(filepath.Join(configDir, "license.key"), []byte(key), 0600); err != nil {
-		writeAPIError(w, r, "E-LIC-06", "failed saving license to disk: "+err.Error())
-		return
-	}
-	_ = os.MkdirAll("/etc/hashem", 0755)
-	_ = os.WriteFile("/etc/hashem/license.key", []byte(key), 0600)
-	licenseKeyCleared.Store(false)
-	mu.Lock()
-	cfg.LicenseKey = key
-	saveCfg()
-	mu.Unlock()
-
-	activeLicenseMu.Lock()
-	activeLicense = payload
-	activeLicenseMu.Unlock()
-
-	writeJSON(w, map[string]any{
-		"status":     "ok",
-		"customer":   payload.Customer,
-		"expires_at": payload.ExpiresAt,
-		"features":   payload.Features,
-	})
+	writeJSON(w, map[string]any{"status": "ok", "edition": "community", "message": "No activation required"})
 }

@@ -10,7 +10,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -28,9 +27,6 @@ import (
 	"syscall"
 	"time"
 )
-
-//go:embed index.html app.js i18n-fa.js fonts.css tokens.css base.css enterprise.css favicon.png favicon.svg apple-touch-icon.png xterm.js xterm-fit.js xterm-search.js xterm.css fonts/vazirmatn.woff2
-var panelFS embed.FS
 
 var configDir = "/etc/gre-panel"
 
@@ -91,8 +87,8 @@ func effectiveTLSPort() int {
 var (
 	cfg panelConfig
 	// panelVersion is set at release build time:
-	// go build -ldflags "-X main.panelVersion=v2.8.5"
-	panelVersion = "v2.8.5"
+	// go build -ldflags "-X main.panelVersion=v3.0.1"
+	panelVersion = "v3.2.10"
 	// panelMux is shared between the HTTP listener and the HTTPS listener.
 	panelMux *http.ServeMux
 )
@@ -499,6 +495,11 @@ func cliShowInfo() int {
 		configDir = v
 	}
 	loadOrInit()
+	if nodeCore {
+		fmt.Println("This server runs the Hashem node core: it has no web panel.")
+		fmt.Println("Manage it from its central panel; `hashem node status` shows the central.")
+		return 0
+	}
 	ip := getOutboundIP()
 	fmt.Println("==================================================")
 	fmt.Println("Hashem GRE-FRP Web Panel Info")
@@ -524,20 +525,25 @@ func validateConfigDirs() {
 }
 
 func main() {
+	applyDisplayZone() // times in Tehran's zone; the server's zone is left alone
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "--version", "-v", "version":
 			fmt.Println(panelVersion)
 			return
 		case "--help", "-h", "help":
-			fmt.Println("Usage: gre-panel [password <new-password> | info | version | tls [status|issue|renew|remove|ip|custom] | settings [show|2fa off|terminal on|off|idle N] | doctor [check|fix] | tls-proxy | pathtest | cluster [status|pool|member|join-code|add-hub|events|rules|reset] | license [status|activate|deactivate]]")
+			fmt.Println("Usage: " + binName() + " [password <new-password> | info | version | tls [status|issue|renew|remove|ip|custom] | settings [show|2fa off|terminal on|off|idle N] | doctor [check|fix] | tls-proxy | pathtest | autopilot [status|on|off] | cluster [status|pool|member|join-code|add-hub|events|rules|reset] | license [status|activate|deactivate] | node [status|join CODE|-|leave|move]]")
 			return
 		case "tls-proxy":
 			os.Exit(tlsProxyCmd(os.Args[2:]))
 		case "bagher-carrier":
 			os.Exit(bagherCarrierCmd(os.Args[2:]))
+		case "sell-bagher":
+			os.Exit(custBagherRelayCmd(os.Args[2:]))
 		case "pathtest":
 			os.Exit(cliPathTest(os.Args[2:]))
+		case "autopilot":
+			os.Exit(cliAutopilot(os.Args[2:]))
 		case "cluster", "mesh":
 			os.Exit(cliCluster(os.Args[2:]))
 		case "password", "pass", "set-password":
@@ -552,6 +558,8 @@ func main() {
 			os.Exit(cliSettings(os.Args[2:]))
 		case "doctor":
 			os.Exit(cliDoctor(os.Args[2:]))
+		case "node":
+			os.Exit(cliNode(os.Args[2:]))
 		}
 	}
 	if v := os.Getenv("GRE_PANEL_DIR"); v != "" {
@@ -614,7 +622,12 @@ func main() {
 	mux.HandleFunc("GET "+base+"/i18n-fa.js", serveAsset("i18n-fa.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET "+base+"/tokens.css", serveAsset("tokens.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET "+base+"/fonts.css", serveAsset("fonts.css", "text/css; charset=utf-8"))
-	mux.HandleFunc("GET "+base+"/fonts/vazirmatn.woff2", serveAsset("fonts/vazirmatn.woff2", "font/woff2"))
+	fontH := serveAsset("fonts/vazirmatn.woff2", "font/woff2")
+	mux.HandleFunc("GET "+base+"/fonts/vazirmatn.woff2", func(w http.ResponseWriter, r *http.Request) {
+		// a public file: a node's view (a sandboxed frame, origin "null") loads it too
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		fontH(w, r)
+	})
 	mux.HandleFunc("GET "+base+"/base.css", serveAsset("base.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET "+base+"/enterprise.css", serveAsset("enterprise.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET "+base+"/favicon.png", serveAsset("favicon.png", "image/png"))
@@ -645,12 +658,16 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/session-settings", requireAuth(requireCSRF(handleSessionSettingsPost)))
 	mux.HandleFunc("GET "+base+"/api/alerts", requireAuth(handleAlertsGet))
 	mux.HandleFunc("POST "+base+"/api/alerts", requireAuth(requireCSRF(handleAlertsPost)))
+	mux.HandleFunc("GET "+base+"/api/telegram-bot", requireAuth(handleTGBotGet))
+	mux.HandleFunc("POST "+base+"/api/telegram-bot", requireAuth(requireCSRF(handleTGBotPost)))
 	mux.HandleFunc("GET "+base+"/api/history", requireAuth(handleHistoryGet))
 	mux.HandleFunc("GET "+base+"/api/traffic/usage", requireAuth(handleUsageGet))
 	mux.HandleFunc("GET "+base+"/metrics", handleMetrics)
 	mux.HandleFunc("GET "+base+"/api/metrics-token", requireAuth(handleMetricsTokenGet))
 	mux.HandleFunc("POST "+base+"/api/metrics-token", requireAuth(requireCSRF(handleMetricsTokenPost)))
 	mux.HandleFunc("GET "+base+"/api/carrier/advice", requireAuth(handleCarrierAdvice))
+	mux.HandleFunc("GET "+base+"/api/autopilot", requireAuth(handleAutopilotGet))
+	mux.HandleFunc("POST "+base+"/api/autopilot", requireAuth(requireCSRF(handleAutopilotPost)))
 	mux.HandleFunc("GET "+base+"/api/suggest", requireAuth(handleSuggest))
 	mux.HandleFunc("GET "+base+"/api/2fa", requireAuth(handle2FAStatus))
 	mux.HandleFunc("POST "+base+"/api/2fa/setup", requireAuth(requireCSRF(handle2FASetup)))
@@ -659,12 +676,17 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/action", requireAuth(requireCSRF(handleAction)))
 	mux.HandleFunc("POST "+base+"/api/password", requireAuth(requireCSRF(handlePassword)))
 	mux.HandleFunc("GET "+base+"/api/setup", requireAuth(handleSetupGet))
+	mux.HandleFunc("GET "+base+"/api/setup/plan", requireAuth(handleSetupPlan))
 	mux.HandleFunc("GET "+base+"/api/version", requireAuth(handleVersion))
 	mux.HandleFunc("POST "+base+"/api/update", requireAuth(requireCSRF(handleUpdate)))
+	mux.HandleFunc("POST "+base+"/api/update/kind", requireAuth(requireCSRF(handleUpdateKind)))
 	mux.HandleFunc("GET "+base+"/api/update/channel", requireAuth(handleUpdateChannelGet))
 	mux.HandleFunc("POST "+base+"/api/update/channel", requireAuth(requireCSRF(handleUpdateChannelPost)))
 	mux.HandleFunc("GET "+base+"/api/releases", requireAuth(handleReleases))
 	mux.HandleFunc("GET "+base+"/api/update/peer", requireAuth(handleUpdatePeer))
+	mux.HandleFunc("POST "+base+"/api/danger/reset-tunnels", requireAuth(requireCSRF(handleDangerResetTunnels))) // never relayed (danger.go)
+	mux.HandleFunc("GET "+base+"/api/update/remote", requireAuth(handleRemoteUpdateGet))
+	mux.HandleFunc("POST "+base+"/api/update/remote", requireAuth(requireCSRF(handleRemoteUpdatePost)))
 	mux.HandleFunc("POST "+base+"/api/setup", requireAuth(requireCSRF(handleSetupPost)))
 	mux.HandleFunc("GET "+base+"/api/peers", requireAuth(handlePeersGet))
 	mux.HandleFunc("POST "+base+"/api/peers", requireAuth(requireCSRF(handlePeersPost)))
@@ -696,6 +718,15 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/xray", requireAuth(requireCSRF(handleXrayPost)))
 	mux.HandleFunc("GET "+base+"/api/limits", requireAuth(handleLimitsGet))
 	mux.HandleFunc("POST "+base+"/api/limits", requireAuth(requireCSRF(handleLimitsPost)))
+	mux.HandleFunc("GET "+base+"/api/customers", requireAuth(handleCustomersGet))
+	mux.HandleFunc("POST "+base+"/api/customers", requireAuth(requireCSRF(handleCustomersPost)))
+	mux.HandleFunc("GET "+base+"/api/customers/kit", requireAuth(handleCustomersKit))
+	mux.HandleFunc("GET "+base+"/api/customers/export.csv", requireAuth(handleCustomersExport))
+	mux.HandleFunc("GET "+base+"/api/customers/history", requireAuth(handleCustomersHistory))
+	// a sold tunnel's status page: no login, the token in the path is the secret
+	mux.HandleFunc("GET /_hs/{token}", handleCustomerStatus)
+	// frps of a sold tunnel asks which proxies to allow (loopback only)
+	mux.HandleFunc("POST /_hsplugin/{key}", handleCustomerPlugin)
 	mux.HandleFunc("POST "+base+"/api/link-name", requireAuth(requireCSRF(handleLinkName)))
 	mux.HandleFunc("GET "+base+"/api/fleet", requireAuth(handleFleet))
 	mux.HandleFunc("GET "+base+"/api/selfstats", requireAuth(handleSelfStats))
@@ -712,6 +743,7 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/support", requireAuth(requireCSRF(handleSupport)))
 	mux.HandleFunc("GET "+base+"/api/doctor", requireAuth(handleDoctorGet))
 	mux.HandleFunc("POST "+base+"/api/doctor", requireAuth(requireCSRF(handleDoctorPost)))
+	mux.HandleFunc("GET "+base+"/api/doctor/extra", requireAuth(handleDoctorExtraGet))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -750,9 +782,21 @@ func main() {
 	mux.HandleFunc("POST "+base+"/api/cluster/hubs/add", requireAuth(requireCSRF(handleClusterHubAdd)))
 	mux.HandleFunc("POST "+base+"/api/cluster/hubs/delete", requireAuth(requireCSRF(handleClusterHubDelete)))
 	mux.HandleFunc("POST "+base+"/api/cluster/dns", requireAuth(requireCSRF(handleClusterDNS)))
+	mux.HandleFunc("POST "+base+"/api/proxy/probe", requireAuth(requireCSRF(handleProxyProbe)))
 	mux.HandleFunc("POST "+base+"/api/cluster/join-hub", requireAuth(requireCSRF(handleClusterJoinHub)))
+	mux.HandleFunc("POST "+base+"/api/cluster/hubs/sync", requireAuth(requireCSRF(handleClusterHubSync)))
+	mux.HandleFunc("GET "+base+"/api/cluster/hubs/sync", requireAuth(handleClusterHubSyncStatus))
 	mux.HandleFunc("POST "+base+"/api/cluster/leave-hub", requireAuth(requireCSRF(handleClusterLeaveHub)))
 	mountMeshRoutes(mux)
+	// Nodes: the central's list and join codes; the channel nodes dial
+	mux.HandleFunc("GET "+base+"/api/nodes", requireAuth(handleNodesGet))
+	mux.HandleFunc("POST "+base+"/api/nodes", requireAuth(requireCSRF(handleNodesPost)))
+	mux.HandleFunc("GET "+base+"/api/nodes/backup", requireAuth(handleNodeBackupGet))
+	mux.HandleFunc("GET "+nodeLinkPath, handleNodeLink)
+	// a node shown in its sandboxed frame: the token is its only credential
+	for _, m := range []string{"GET", "POST", "PATCH", "DELETE", "OPTIONS"} {
+		mux.HandleFunc(m+" "+base+"/api/nv/{tok}/{path...}", handleNodeView)
+	}
 	mux.HandleFunc("GET "+base+"/api/bagher", requireAuth(handleSSHFwdGet))
 	mux.HandleFunc("POST "+base+"/api/bagher", requireAuth(requireCSRF(handleSSHFwdPost)))
 	mux.HandleFunc("GET "+base+"/api/license", requireAuth(handleLicenseGet))
@@ -760,17 +804,20 @@ func main() {
 	mux.HandleFunc("GET "+base+"/api/peer/config", requireAuth(handlePeerConfigGet))
 	mux.HandleFunc("POST "+base+"/api/peer/config", requireAuth(requireCSRF(handlePeerConfigPost)))
 
-	// Carrier benchmark & auto-pilot
+	// Carrier benchmark
 	mux.HandleFunc("GET "+base+"/api/benchmark", requireAuth(handleBenchmarkGet))
 	mux.HandleFunc("POST "+base+"/api/benchmark/run", requireAuth(requireCSRF(handleBenchmarkRun)))
 	mux.HandleFunc("POST "+base+"/api/benchmark/apply", requireAuth(requireCSRF(handleBenchmarkApply)))
-	mux.HandleFunc("POST "+base+"/api/benchmark/autopilot", requireAuth(requireCSRF(handleBenchmarkAutoPilot)))
 	// Path test: which transports cross between the two servers, before any tunnel
 	mux.HandleFunc("GET "+base+"/api/pathtest", requireAuth(handlePathTestGet))
 	mux.HandleFunc("POST "+base+"/api/pathtest", requireAuth(requireCSRF(handlePathTestPost)))
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
-	log.Printf("gre-panel listening on %s under /%s", addr, cfg.BasePath)
+	if nodeCore {
+		log.Printf("hashem-node (node core, no web panel) on %s: server-to-server calls only", addr)
+	} else {
+		log.Printf("gre-panel listening on %s under /%s", addr, cfg.BasePath)
+	}
 	histStop := make(chan struct{})
 	loadLicenseFromDisk()
 	startHistoryPersistence(histStop)
@@ -779,14 +826,19 @@ func main() {
 	startSdWatchdog(context.Background())
 	go startHTTPSListener()
 	startTLSRenewWatcher()
-	go startAutoPilotMonitor()
 	go startPeerSyncWorker()
+	startupHousekeeping()
 	go startTrafficRecorder()
 	go startFleetSampler()
 	go startRescueMonitor()
 	go startClusterMonitor()
 	go startMeshLoop()
+	go startDNSLoop() // cluster_dns_ctl.go: also on a hub with no linked hub
+	go startNodeLoop()
+	go startNodeMigrateWatch()
+	go startNodeBackups()
 	go startLimitsLoop()
+	go startDoctorScheduler()
 	go func() {
 		cc := loadCarrierConfig()
 		if strings.HasPrefix(cc.ActiveCarrier, "wss") {
@@ -806,6 +858,11 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	// after the busy-port switch: the sold relays' plugin calls go to cfg.Port
+	go startCustomersLoop()
+	go startRouteBridges() // Telegram / Cloudflare routes that go out through a chosen tunnel
+	tgMigrateOneBot()      // tgroute.go: one bot for the menu and every alert
+	go startTelegramBot()  // tgbot.go: the panel from a Telegram chat (Pro)
 	srv := &http.Server{
 		Handler:           panelChain(mux),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -817,6 +874,9 @@ func main() {
 	reportRollback()
 	go pathMTUKeeper()
 	go migrateLegacyBackhaul()
+	go upgradeOldFrp()
+	go upgradeSentinelIfStale()
+	go repairHubFrpc()
 	// systemd stop sends SIGTERM: flush history, then stop serving.
 	sigc := make(chan os.Signal, 1)
 	signal.Notify(sigc, syscall.SIGTERM, syscall.SIGINT)
@@ -824,6 +884,7 @@ func main() {
 		<-sigc
 		close(histStop)
 		limitsFlush()
+		customersFlush()
 		time.Sleep(300 * time.Millisecond) // let the final history write finish
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -904,7 +965,14 @@ func assetTag() string {
 }
 
 func serveIndex(w http.ResponseWriter, r *http.Request) {
-	if authed(r) {
+	// a node's view inside the central's page: sandboxed, see node_relay.go
+	nv := r.URL.Query().Has("nv")
+	if nv {
+		w.Header().Set("Content-Security-Policy", nodeViewCSP())
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
+	if !nv && authed(r) {
 		if c, err := r.Cookie("gre_session"); err == nil && c.Value != "" {
 			csrfTok := GenerateCSRFToken(c.Value)
 			http.SetCookie(w, csrfCookie(r, csrfTok, 86400))

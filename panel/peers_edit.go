@@ -88,6 +88,7 @@ type peerPatchRequest struct {
 	ID             int       `json:"id"`
 	Name           string    `json:"name,omitempty"`
 	RemotePub      string    `json:"remote_pub,omitempty"`
+	LocalPub       string    `json:"local_pub,omitempty"` // this server's address the tunnel leaves from
 	Carrier        string    `json:"carrier,omitempty"`
 	Engine         string    `json:"engine,omitempty"`
 	Transport      string    `json:"transport,omitempty"`
@@ -104,6 +105,7 @@ func (p *peerPatchRequest) UnmarshalJSON(data []byte) error {
 		ID             any             `json:"id"`
 		Name           string          `json:"name,omitempty"`
 		RemotePub      string          `json:"remote_pub,omitempty"`
+		LocalPub       string          `json:"local_pub,omitempty"`
 		Carrier        string          `json:"carrier,omitempty"`
 		Engine         string          `json:"engine,omitempty"`
 		Transport      string          `json:"transport,omitempty"`
@@ -145,6 +147,7 @@ func (p *peerPatchRequest) UnmarshalJSON(data []byte) error {
 
 	p.Name = raw.Name
 	p.RemotePub = raw.RemotePub
+	p.LocalPub = raw.LocalPub
 	p.Carrier = raw.Carrier
 	p.Engine = raw.Engine
 	p.Transport = raw.Transport
@@ -229,6 +232,32 @@ func (p *peerPatchRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// patchEngine is the engine whose port rules a patch follows: the one it
+// switches to, else the tunnel's own.
+func patchEngine(id int, requested string) string {
+	if requested != "" {
+		return strings.ToLower(requested)
+	}
+	if id == 0 {
+		if e := localStatus().Engine; e != "" {
+			return e
+		}
+		return "frp"
+	}
+	for _, p := range loadPeers() {
+		if p.ID == id {
+			return peerCarrier(p).Engine
+		}
+	}
+	return "frp"
+}
+
+// patchNumericPorts is the numeric port list stored with a patch's raw
+// ports, read for the tunnel's engine.
+func patchNumericPorts(req peerPatchRequest, engine string) []int {
+	return numericPortsFor(engine, *req.RawPorts)
+}
+
 func handlePeersPatch(w http.ResponseWriter, r *http.Request) {
 	var body peerPatchRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -241,6 +270,7 @@ func handlePeersPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Name = strings.TrimSpace(body.Name)
 	body.RemotePub = strings.TrimSpace(body.RemotePub)
+	body.LocalPub = strings.TrimSpace(body.LocalPub)
 	body.Carrier = strings.TrimSpace(body.Carrier)
 	body.Engine = strings.TrimSpace(body.Engine)
 	body.Transport = strings.TrimSpace(body.Transport)
@@ -256,21 +286,38 @@ func handlePeersPatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Must provide at least one field to update
-	if body.Name == "" && body.RemotePub == "" && body.Carrier == "" && body.Engine == "" && body.Transport == "" && body.Ports == nil && body.RawPorts == nil {
+	if body.Name == "" && body.RemotePub == "" && body.LocalPub == "" && body.Carrier == "" && body.Engine == "" && body.Transport == "" && body.Ports == nil && body.RawPorts == nil {
 		writeAPIError(w, r, "E-PEER-07", "no fields to update")
 		return
 	}
 
 	// Validate raw ports if provided
 	if body.RawPorts != nil {
+		engine := patchEngine(body.ID, body.Engine)
+		frp := engine != "backhaul" && engine != "gre-backhaul"
 		for _, rp := range *body.RawPorts {
 			if !isValidPortOrRangeOrMapping(rp) {
 				writeAPIError(w, r, "E-PEER-07", fmt.Sprintf("invalid port/range/mapping: %s", rp))
 				return
 			}
+			if frp {
+				if err := frpPortEntryErr(rp); err != nil {
+					writeAPIError(w, r, "E-PEER-07", err.Error())
+					return
+				}
+			}
 		}
-		if body.Ports == nil {
-			extracted := extractNumericPorts(*body.RawPorts)
+		if frp {
+			if _, _, err := expandPortList(strings.Join(*body.RawPorts, ",")); err != nil {
+				writeAPIError(w, r, "E-PEER-07", err.Error())
+				return
+			}
+		}
+		// FRP forwards every port of a range, so its numeric list is read
+		// from the raw entries (the decoder keeps only plain numbers);
+		// Backhaul's config keeps the range and its first port names it.
+		if frp || body.Ports == nil {
+			extracted := numericPortsFor(engine, *body.RawPorts)
 			body.Ports = &extracted
 		}
 	}
@@ -295,6 +342,28 @@ func handlePeersPatch(w http.ResponseWriter, r *http.Request) {
 		}
 		if clash := peerDuplicateIPClash(body.RemotePub, body.ID); clash != "" {
 			writeAPIError(w, r, "E-PEER-03", "IP "+body.RemotePub+" already used by peer "+clash)
+			return
+		}
+	}
+
+	// Validate this server's address for the tunnel if provided: one of its
+	// own IPv4 addresses (a server with several picks the one whose route
+	// to the foreign server is best)
+	if body.LocalPub != "" {
+		if body.ID == 0 {
+			writeAPIError(w, r, "E-PEER-07", "the first tunnel's Iran IP is set by Setup; this field is for the tunnels added after it")
+			return
+		}
+		if ipFamily(body.LocalPub) != 4 {
+			writeAPIError(w, r, "E-PEER-07", "Iran IP: enter an IPv4 address of this server")
+			return
+		}
+		if ip := net.ParseIP(body.LocalPub); ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+			writeAPIError(w, r, "E-PEER-07", "Iran IP "+body.LocalPub+" cannot carry a tunnel (loopback, unspecified, link-local or multicast); use a public or private address of this server")
+			return
+		}
+		if !serverHasAddr(body.LocalPub) {
+			writeAPIError(w, r, "E-PEER-07", "Iran IP "+body.LocalPub+" is not an address of this server")
 			return
 		}
 	}
@@ -333,18 +402,18 @@ func handlePeersPatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if body.RemotePub == "" && body.Carrier == "" && body.Engine == "" && body.Transport == "" && body.Ports == nil && body.RawPorts == nil {
-			writeJSON(w, map[string]any{"status": "ok", "output": "main tunnel renamed"})
+			writeJSON(w, map[string]any{"status": "ok", "output": "tunnel renamed"})
 			return
 		}
-		excludeID := 0
-		var legacyPeer *peerRecord
-		for _, p := range loadPeers() {
-			if p.Legacy || p.ID == 1 {
-				excludeID = p.ID
-				c := p
-				legacyPeer = &c
-				break
-			}
+		// its record, when it has one: peer 1 is not it when the first tunnel
+		// came from Setup (the second tunnel then has number 1)
+		excludeID := mainTunnelID
+		legacyPeer := basePeer(loadPeers())
+		if legacyPeer != nil {
+			excludeID = legacyPeer.ID
+		} else if !hasFirstTunnel(localStatus()) {
+			writeAPIError(w, r, "E-PEER-05", "this server has no first tunnel")
+			return
 		}
 		if body.Ports != nil {
 			if clash := peerPortClash(*body.Ports, excludeID); clash != "" {
@@ -358,7 +427,7 @@ func handlePeersPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		bundle := generateMainBundle(body, legacyPeer)
-		resp := map[string]any{"status": "ok", "output": "main tunnel configuration updated"}
+		resp := map[string]any{"status": "ok", "output": "tunnel configuration updated"}
 		if bundle != "" {
 			resp["bundle"] = bundle
 		}
@@ -499,6 +568,9 @@ func editPeerDirect(peer *peerRecord, req peerPatchRequest) (string, error) {
 			if req.RemotePub != "" {
 				peers[i].RemotePub = req.RemotePub
 			}
+			if req.LocalPub != "" {
+				peers[i].LocalPub = req.LocalPub
+			}
 			if req.Carrier != "" {
 				peers[i].Carrier = req.Carrier
 			}
@@ -522,7 +594,7 @@ func editPeerDirect(peer *peerRecord, req peerPatchRequest) (string, error) {
 			}
 			if req.RawPorts != nil {
 				peers[i].RawPorts = *req.RawPorts
-				peers[i].Ports = extractNumericPorts(*req.RawPorts)
+				peers[i].Ports = patchNumericPorts(req, peerCarrier(peers[i]).Engine)
 			} else if req.Ports != nil {
 				peers[i].Ports = *req.Ports
 				var rps []string
@@ -533,22 +605,11 @@ func editPeerDirect(peer *peerRecord, req peerPatchRequest) (string, error) {
 			}
 		}
 	}
-	data, err := json.MarshalIndent(map[string]any{"peers": peers}, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("marshal peers: %w", err)
-	}
-	if err := os.WriteFile(peersFile(), append(data, '\n'), 0600); err != nil {
+	if err := writePeers(peers); err != nil {
 		return "", fmt.Errorf("write peers.json: %w", err)
 	}
 
-	greIf := peer.GreIf
-	if greIf == "" {
-		if peer.ID > 1 {
-			greIf = fmt.Sprintf("gre-t%d", peer.ID)
-		} else {
-			greIf = "gre-tunnel"
-		}
-	}
+	greIf := strings.TrimSuffix(peerGreSvc(peer.ID), ".service")
 
 	// 2. Reconfigure GRE remote endpoint if remote_pub changed (only if not standalone Backhaul)
 	if !peer.NoGre && peer.Engine != "backhaul" && req.RemotePub != "" && req.RemotePub != peer.RemotePub {
@@ -560,6 +621,47 @@ func editPeerDirect(peer *peerRecord, req peerPatchRequest) (string, error) {
 
 		if !testPing(req.RemotePub, 2) {
 			warning = fmt.Sprintf("New remote IP %s did not reply to ping (peer may be offline or firewalling ICMP)", req.RemotePub)
+		}
+	}
+
+	// 2b. Move the tunnel to another address of this server: GRE leaves
+	// from it; FRP and Backhaul listen on every address, so only the
+	// foreign server has to follow
+	if req.LocalPub != "" && req.LocalPub != peer.LocalPub {
+		if !peer.NoGre && peer.Engine != "backhaul" {
+			// the unit is what survives a reboot and a restart rebuilds the
+			// interface from it; the live change only saves a gap. Say so
+			// when the tunnel did not come back on the new address.
+			liveErr := ""
+			if out, err := exec.Command("ip", "tunnel", "change", greIf, "local", req.LocalPub).CombinedOutput(); err != nil {
+				liveErr = strings.TrimSpace(string(out))
+				if liveErr == "" {
+					liveErr = err.Error()
+				}
+			}
+			svcFile := fmt.Sprintf("/etc/systemd/system/%s.service", greIf)
+			updateServiceLocalIP(svcFile, peer.LocalPub, req.LocalPub)
+			_ = runSystemctl("daemon-reload")
+			if err := runSystemctl("restart", greIf+".service"); err != nil {
+				msg := fmt.Sprintf("The GRE tunnel %s could not be restarted on %s (%v); restart it from the Tunnel tab.", greIf, req.LocalPub, err)
+				if liveErr != "" {
+					msg += " The live change said: " + liveErr + "."
+				}
+				if warning != "" {
+					warning += " "
+				}
+				warning += msg
+			}
+		}
+		was := peer.LocalPub
+		if was == "" {
+			was = "the old address"
+		}
+		note := fmt.Sprintf("On the foreign server, set the Iran server's IP to %s (its Edit Tunnel): it still reaches %s.", req.LocalPub, was)
+		if warning != "" {
+			warning += " " + note
+		} else {
+			warning = note
 		}
 	}
 
@@ -582,12 +684,12 @@ func editPeerDirect(peer *peerRecord, req peerPatchRequest) (string, error) {
 		if req.Ports != nil {
 			numList = *req.Ports
 		} else {
-			numList = extractNumericPorts(rawList)
+			numList = numericPortsFor(peerCarrier(*peer).Engine, rawList)
 		}
 
 		if peer.Engine == "backhaul" || peer.Engine == "gre-backhaul" {
 			tomlPath := filepath.Join(backhaulDir, fmt.Sprintf("server-%d.toml", peer.ID))
-			if _, err := os.Stat(tomlPath); err != nil && peer.ID <= 1 {
+			if _, err := os.Stat(tomlPath); err != nil && isBasePeer(*peer) {
 				tomlPath = filepath.Join(backhaulDir, "config.toml")
 			}
 			if rawToml, err := os.ReadFile(tomlPath); err == nil {
@@ -596,20 +698,19 @@ func editPeerDirect(peer *peerRecord, req peerPatchRequest) (string, error) {
 			}
 			svc := peer.FrpsSvc
 			if svc == "" {
-				if peer.ID > 1 {
-					svc = fmt.Sprintf("backhaul-server-%d", peer.ID)
-				} else {
+				svc = fmt.Sprintf("backhaul-server-%d", peer.ID)
+				if isBasePeer(*peer) {
 					svc = "backhaul-server"
 				}
 			}
 			_ = runSystemctl("reload-or-restart", svc)
-			allowUFWPorts(numList)
+			allowUFWTunnelPorts(numList)
 		} else {
 			// FRP proxies are defined by frpc on the foreign server; frps only
 			// accepts them. Writing [[proxies]] into frps-N.toml is invalid
 			// (strict config rejects it) and took the peer's tunnel down, so
 			// the Iran side only records the ports and opens the firewall.
-			allowUFWPorts(numList)
+			allowUFWTunnelPorts(numList)
 			if warning != "" {
 				warning += "; "
 			}
@@ -629,7 +730,7 @@ func editMainTunnelDirect(req peerPatchRequest, legacyPeer *peerRecord) (string,
 	if legacyPeer != nil {
 		peers := loadPeers()
 		for i := range peers {
-			if peers[i].Legacy || peers[i].ID == 1 {
+			if peers[i].ID == legacyPeer.ID {
 				if req.Name != "" {
 					peers[i].Name = req.Name
 				}
@@ -647,7 +748,7 @@ func editMainTunnelDirect(req peerPatchRequest, legacyPeer *peerRecord) (string,
 				}
 				if req.RawPorts != nil {
 					peers[i].RawPorts = *req.RawPorts
-					peers[i].Ports = extractNumericPorts(*req.RawPorts)
+					peers[i].Ports = patchNumericPorts(req, peerCarrier(peers[i]).Engine)
 				} else if req.Ports != nil {
 					peers[i].Ports = *req.Ports
 					var rps []string
@@ -658,9 +759,7 @@ func editMainTunnelDirect(req peerPatchRequest, legacyPeer *peerRecord) (string,
 				}
 			}
 		}
-		if data, err := json.MarshalIndent(map[string]any{"peers": peers}, "", "  "); err == nil {
-			_ = os.WriteFile(peersFile(), append(data, '\n'), 0600)
-		}
+		_ = writePeers(peers)
 	}
 
 	// 2. Remote IP change for gre-tunnel
@@ -691,7 +790,7 @@ func editMainTunnelDirect(req peerPatchRequest, legacyPeer *peerRecord) (string,
 			updated := rewriteBackhaulTomlPorts(string(rawToml), *req.RawPorts)
 			_ = writeTokenFile(filepath.Join(backhaulDir, "config.toml"), []byte(updated))
 			_ = runSystemctl("reload-or-restart", "backhaul-server")
-			allowUFWPorts(extractNumericPorts(*req.RawPorts))
+			allowUFWTunnelPorts(extractNumericPorts(*req.RawPorts))
 		}
 	}
 	if req.Ports != nil {
@@ -706,6 +805,9 @@ func generatePeerBundle(peer *peerRecord, req peerPatchRequest) string {
 		return ""
 	}
 	localPub := peer.LocalPub
+	if req.LocalPub != "" {
+		localPub = req.LocalPub
+	}
 	if localPub == "" {
 		localPub = detectPublicIP()
 	}
@@ -725,7 +827,7 @@ func generatePeerBundle(peer *peerRecord, req peerPatchRequest) string {
 	token := peer.Token
 	if token == "" {
 		tomlPath := filepath.Join(frpDir, fmt.Sprintf("frps-%d.toml", peer.ID))
-		if _, err := os.Stat(tomlPath); err != nil && peer.ID == 1 {
+		if _, err := os.Stat(tomlPath); err != nil && isBasePeer(*peer) {
 			tomlPath = filepath.Join(frpDir, "frps.toml")
 		}
 		if raw, err := os.ReadFile(tomlPath); err == nil {
@@ -740,7 +842,7 @@ func generatePeerBundle(peer *peerRecord, req peerPatchRequest) string {
 		}
 		if token == "" {
 			bhPath := filepath.Join(backhaulDir, fmt.Sprintf("server-%d.toml", peer.ID))
-			if _, err := os.Stat(bhPath); err != nil && peer.ID == 1 {
+			if _, err := os.Stat(bhPath); err != nil && isBasePeer(*peer) {
 				bhPath = filepath.Join(backhaulDir, "config.toml")
 			}
 			if raw, err := os.ReadFile(bhPath); err == nil {
@@ -823,6 +925,17 @@ func generateMainBundle(req peerPatchRequest, legacyPeer *peerRecord) string {
 			rawPorts = legacyPeer.RawPorts
 		}
 	}
+	if legacyPeer == nil {
+		// no record of its own: what it runs with
+		t := mainSwapTunnel(localStatus(), nil)
+		if t.Port > 0 {
+			frpPort = t.Port
+		}
+		if t.LocalGre != "" && t.PeerGre != "" {
+			iranGre, foreignGre = t.LocalGre, t.PeerGre
+		}
+		engine, transport = t.Current.Engine, t.Current.Transport
+	}
 	if len(rawPorts) == 0 && len(ports) > 0 {
 		rawPorts = make([]string, len(ports))
 		for i, p := range ports {
@@ -853,6 +966,7 @@ func generateMainBundle(req peerPatchRequest, legacyPeer *peerRecord) string {
 			}
 		}
 	}
+	frpTrans := ""
 	if iranPub == "" || token == "" {
 		return ""
 	}
@@ -862,11 +976,12 @@ func generateMainBundle(req peerPatchRequest, legacyPeer *peerRecord) string {
 	if engine == "gre-backhaul" {
 		return MakeGreBackhaulBundle(iranPub, frpPort, iranGre, foreignGre, backhaulBundleTransport(transport, backhaulUDPPort("backhaul-server")), token, rawPorts)
 	}
-	frpTrans := ""
 	if req.FRPTransport != "" {
 		frpTrans = req.FRPTransport
 	} else if legacyPeer != nil {
 		frpTrans = legacyPeer.FRPTransport
+	} else {
+		frpTrans = transport
 	}
 	return MakeBundle(iranPub, frpPort, iranGre, foreignGre, token, ports, frpTrans)
 }
@@ -878,6 +993,43 @@ func generateMainBundle(req peerPatchRequest, legacyPeer *peerRecord) string {
 func applyPeerCarrierDirect(greIf string, carrier string) error {
 	_, err := runHashemCarrierCmd("set", carrier, "--if", greIf)
 	return err
+}
+
+// serverHasAddr reports whether ip is an address on one of this server's
+// interfaces. A test hook.
+var serverHasAddr = func(ip string) bool {
+	want := net.ParseIP(ip)
+	addrs, err := net.InterfaceAddrs()
+	if want == nil || err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(want) {
+			return true
+		}
+	}
+	return false
+}
+
+// updateServiceLocalIP is updateServiceRemoteIP for the GRE unit's local
+// address: the old one replaced as a whole address, else the "local IP"
+// argument.
+func updateServiceLocalIP(serviceFile string, oldIP string, newIP string) {
+	data, err := os.ReadFile(serviceFile)
+	if err != nil {
+		return
+	}
+	content := string(data)
+	exact := regexp.MustCompile(`(^|[^0-9.])` + regexp.QuoteMeta(oldIP) + `($|[^0-9.])`)
+	if oldIP != "" && exact.MatchString(content) {
+		for i := 0; i < 4 && oldIP != newIP && exact.MatchString(content); i++ {
+			content = exact.ReplaceAllString(content, "${1}"+newIP+"${2}")
+		}
+	} else {
+		re := regexp.MustCompile(`local\s+\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}`)
+		content = re.ReplaceAllString(content, "local "+newIP)
+	}
+	_ = os.WriteFile(serviceFile, []byte(content), 0644)
 }
 
 func updateServiceRemoteIP(serviceFile string, oldIP string, newIP string) {
@@ -918,17 +1070,10 @@ func editMainTunnelPortsDirect(newPorts []int) error {
 
 	// 1. If legacy peer exists in peers.json, update it
 	peers := loadPeers()
-	for i := range peers {
-		if peers[i].Legacy || peers[i].ID == 1 {
-			peers[i].Ports = newPorts
-			editedAny = true
-		}
-	}
-	if editedAny {
-		data, err := json.MarshalIndent(map[string]any{"peers": peers}, "", "  ")
-		if err == nil {
-			_ = os.WriteFile(peersFile(), append(data, '\n'), 0600)
-		}
+	if p := basePeer(peers); p != nil {
+		p.Ports = newPorts
+		editedAny = true
+		_ = writePeers(peers)
 	}
 
 	// 2. Foreign client toml (/etc/frp/frpc.toml): the only place FRP
@@ -941,7 +1086,7 @@ func editMainTunnelPortsDirect(newPorts []int) error {
 	}
 
 	// 4. Open ports in UFW if active
-	allowUFWPorts(newPorts)
+	allowUFWTunnelPorts(newPorts)
 
 	if !editedAny {
 		// Still create a minimal peers record or return ok if it was applied

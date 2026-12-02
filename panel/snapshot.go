@@ -7,7 +7,7 @@ package main
 //
 // Per tick the collector runs a fixed set of host commands, independent of the
 // peer count: one `ss -Htin state established` (parsed once, indexed by local
-// port), one `ip tunnel show`, one `ip -o -4 addr show`, one
+// port), one `ip tunnel show`, one `ip -o addr show`, one
 // `systemctl is-active <all units>`, one read of /proc/net/dev, and a streaming
 // count of /proc/net/{tcp,udp}[6]. Per-peer extras (active TCP connect probe
 // and background ICMP) run through a bounded worker pool with hard timeouts and
@@ -28,6 +28,7 @@ package main
 import (
 	"context"
 	"hash/fnv"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,6 +75,7 @@ type hostView struct {
 	tunnelShow string
 	tunnelOK   bool
 	inner      map[string]string // ifname -> first inet CIDR
+	addrShow   string            // raw `ip -o addr show`, both families (publicIPs)
 	active     map[string]bool   // unit -> active
 	devData    string            // raw /proc/net/dev
 	devAt      time.Time         // when devData and the carrier counters were read
@@ -117,7 +119,7 @@ func (v *hostView) carrierTraffic(tag string) (rx, tx *uint64) {
 
 // ---- parsing helpers ----
 
-// parseAddrShow parses `ip -o -4 addr show`: ifname -> first inet CIDR.
+// parseAddrShow parses `ip -o addr show`: ifname -> first inet (IPv4) CIDR.
 func parseAddrShow(out string) map[string]string {
 	m := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -209,18 +211,23 @@ func timedStep(name string, f func()) {
 // collectHost gathers the per-tick host view with a fixed number of commands.
 func collectHost(recs []peerRecord, prev map[string]devCounters) *hostView {
 	v := &hostView{inner: map[string]string{}, active: map[string]bool{}, flowing: map[string]bool{}}
+	hubs := readJoinedHubs()
 	timedStep("ip_tunnel", func() {
 		if out, err := runCmdTimeout(5*time.Second, "ip", "tunnel", "show"); err == nil {
 			v.tunnelShow, v.tunnelOK = string(out), true
 		}
 	})
 	timedStep("ip_addr", func() {
-		if out, err := runCmdTimeoutOut(5*time.Second, "ip", "-o", "-4", "addr", "show"); err == nil {
+		if out, err := runCmdTimeoutOut(5*time.Second, "ip", "-o", "addr", "show"); err == nil {
 			v.inner = parseAddrShow(string(out))
+			v.addrShow = string(out)
 		}
 	})
 	timedStep("systemctl", func() {
 		units := unitsFor(recs)
+		for _, h := range hubs {
+			units = append(units, h.Svc)
+		}
 		out, _ := runCmdTimeoutOut(5*time.Second, "systemctl", append([]string{"is-active"}, units...)...)
 		if m, ok := parseIsActive(units, string(out)); ok {
 			v.active = m
@@ -253,7 +260,11 @@ func collectHost(recs []peerRecord, prev map[string]devCounters) *hostView {
 		// Only the tunnel control sessions are matched, so ask ss for those ports:
 		// unfiltered, ss -i dumps every socket on the host (about 42MB a tick at
 		// 100k connections) and the kernel fills tcp_info for each.
-		filter := ssPortFilter(controlPortsOf(recs, localStatusFrom(v).BindPort))
+		ports := controlPortsOf(recs, localStatusFrom(v).BindPort)
+		for _, h := range hubs {
+			ports = append(ports, h.Port)
+		}
+		filter := ssPortFilter(ports)
 		if filter == "" {
 			return // no tunnel ports: no session can match
 		}
@@ -265,10 +276,28 @@ func collectHost(recs []peerRecord, prev map[string]devCounters) *hostView {
 	return v
 }
 
-// pingOnce is one ICMP echo with a hard timeout; ms is the wall time.
+var (
+	pingDownMu sync.Mutex
+	pingDown   = map[string]bool{}
+)
+
+// pingOnce is one ICMP echo with a hard timeout; ms is the wall time. The log
+// gets one line when a target stops answering and one when it answers again,
+// not one per poll.
 func pingOnce(target string) (bool, float64) {
 	start := time.Now()
-	if _, err := runCmdTimeout(4*time.Second, "ping", "-c", "1", "-W", "2", target); err != nil {
+	_, err := runCmdTimeout(4*time.Second, "ping", "-c", "1", "-W", "2", target)
+	pingDownMu.Lock()
+	if down := err != nil; down != pingDown[target] {
+		pingDown[target] = down
+		if down {
+			log.Printf("[ICMP] %s does not answer ping", target)
+		} else {
+			log.Printf("[ICMP] %s answers ping again", target)
+		}
+	}
+	pingDownMu.Unlock()
+	if err != nil {
 		return false, -1
 	}
 	return true, float64(time.Since(start).Microseconds()) / 1000
@@ -285,22 +314,48 @@ func directView(recs []peerRecord) *hostView {
 	return v
 }
 
+// baseTunnelConfigured: st describes a first tunnel that exists, up or down
+// (the same test as hasBaseTunnel in app.js, plus its GRE unit file). A
+// per-peer unit (frps-N, backhaul-server-N) is a peer's, not the first tunnel.
+func baseTunnelConfigured(st tunnelStatus) bool {
+	if st.Gre.Exists || st.FrpUp || len(st.Proxies) > 0 {
+		return true
+	}
+	if st.FrpSvc != "" && !perPeerUnitRe.MatchString(st.FrpSvc) {
+		return true
+	}
+	return fileExists(filepath.Join(systemdUnitDir, "gre-tunnel.service"))
+}
+
 // mainTunnelFrom describes the base tunnel as a hub spoke, or nil when this
 // machine is not an Iran hub or has no base tunnel configured.
+//
+// A first tunnel that is fully down (its GRE interface gone and its service
+// stopped) is still one: its config or unit is on the server. It used to drop
+// out of the snapshot then, so the dashboard did not show it, no alert said it
+// went down, Autopilot and the watchdog forgot it, and it could not be
+// removed from where it was missing.
 func mainTunnelFrom(st tunnelStatus, v *hostView) *peerLive {
-	if !strings.HasPrefix(st.Role, "iran") || !(st.Gre.Exists || st.FrpUp || len(st.Proxies) > 0) {
+	if !strings.HasPrefix(st.Role, "iran") || !baseTunnelConfigured(st) {
 		return nil
 	}
-	name := "Tunnel"
-	if st.RemotePub != "" {
-		name = "Tunnel · " + st.RemotePub
-	}
-	rec := peerRecord{ID: mainTunnelID, Name: name, RemotePub: st.RemotePub, Engine: st.Engine,
+	rec := peerRecord{ID: mainTunnelID, Name: firstTunnelName(st.RemotePub), RemotePub: st.RemotePub, Engine: st.Engine,
 		Transport: st.Transport, FrpPort: st.BindPort, Ports: st.ProxyPorts}
 	l := &peerLive{peerRecord: rec, GreUp: st.Gre.Exists, FrpUp: st.FrpUp, GreInner: st.Gre.Inner}
 	sig := LinkSignals{ServiceActive: st.FrpUp, GreIfUp: st.Gre.Exists}
 	if st.FrpUp {
-		r := controlSessionIn(v.sessions, ctrlQuery{ID: mainTunnelID, Port: st.BindPort}, v.owners)
+		// name the foreign end, as a peer's query does: with no address the
+		// match fell back to "the only tunnel on this port", and a peer one
+		// port pair up (main 7001, peer 7003: controlPorts overlap) made the
+		// main tunnel's live session invisible
+		q := ctrlQuery{ID: mainTunnelID, Port: st.BindPort, RemotePub: st.RemotePub}
+		if st.Gre.Inner != "" {
+			q.PeerGre = grePeerInner(st.Gre.Inner)
+		}
+		if st.GrePeer != "" {
+			q.Extra = []string{st.GrePeer}
+		}
+		r := controlSessionIn(v.sessions, q, v.owners)
 		l.Linked, sig.Session, sig.TCPRTTms = r.Linked, r.Linked, r.RTTms
 		if !r.Linked && v.connect != nil {
 			if c := v.connect(mainTunnelID); c.OK {
@@ -315,7 +370,10 @@ func mainTunnelFrom(st tunnelStatus, v *hostView) *peerLive {
 	// The base tunnel's bytes: its GRE interface, or its Backhaul unit's port
 	// counters. It had none, so the hub's main tunnel never showed a speed.
 	if st.Gre.Exists {
-		l.Rx, l.Tx = v.traffic("gre-tunnel")
+		// plus FRP's port when it runs over the public route instead
+		gr, gt := v.traffic("gre-tunnel")
+		cr, ct := v.carrierTraffic(st.FrpSvc)
+		l.Rx, l.Tx = sumCounters(gr, gt, cr, ct)
 	} else {
 		l.Rx, l.Tx = v.carrierTraffic(st.FrpSvc)
 	}
@@ -333,6 +391,9 @@ type HubSnapshot struct {
 	Local   tunnelStatus
 	Main    *peerLive
 	Peers   []peerLive
+	// Hubs: the Iran hubs a foreign server serves next to its first one, or
+	// without it (cluster_join.go).
+	Hubs    []hubLive
 	Traffic map[string]any
 	// DevData is the raw /proc/net/dev this snapshot was built from (the
 	// traffic ledger sums tunnel interfaces from it).
@@ -355,8 +416,13 @@ type HubSnapshot struct {
 	// unit, or Bagher); nil when unknown.
 	LocalRx, LocalTx *uint64
 	PublicIP         string
-	FrpSince         string
-	Bagher           map[string]any
+	// PublicIPs: every public IPv4 on this server, PublicIP first; any can be
+	// a tunnel's Iran IP (Edit Tunnel). PublicIPv6: its global IPv6
+	// addresses, which the 6to4 and 4in6 carriers use.
+	PublicIPs  []string
+	PublicIPv6 []string
+	FrpSince   string
+	Bagher     map[string]any
 }
 
 // AgeMs is the snapshot age in milliseconds, -1 for the empty snapshot.
@@ -450,6 +516,13 @@ func buildSnapshot() *HubSnapshot {
 	snapPrevDev.Unlock()
 
 	local := localStatusFrom(v)
+	// An Iran server's first FRP tunnel: its ports are written in the
+	// foreign frpc.toml, so read what this frps serves (cached, see
+	// frpsServedTTL).
+	if strings.HasPrefix(local.FrpSvc, "frps") && len(local.ProxyPorts) == 0 {
+		local.ProxyPorts = frpsServedCached(local.FrpSvc, t0)
+		local.Ports = local.ProxyPorts
+	}
 	v.owners = portOwners(controlPortsOf(recs, local.BindPort))
 	v.icmp = snapIcmp.lookup
 	v.connect = snapProbe.lookup
@@ -457,8 +530,14 @@ func buildSnapshot() *HubSnapshot {
 	s := &HubSnapshot{Local: local, Seq: snapSeq.Add(1)}
 	timedStep("peers", func() {
 		s.Peers = livePeersFrom(v, recs)
-		s.Main = mainTunnelFrom(local, v)
+		if p := basePeer(recs); p != nil {
+			// the first tunnel has a record: it is that peer, not one more tunnel
+			s.Local.BasePeer = p.ID
+		} else {
+			s.Main = mainTunnelFrom(local, v)
+		}
 	})
+	s.Hubs = liveHubsFrom(v, readJoinedHubs())
 	// Debounce: the published state only changes after healthDebounceN
 	// consecutive snapshots agree. First sight of a peer publishes immediately.
 	alive := map[int]bool{}
@@ -475,6 +554,11 @@ func buildSnapshot() *HubSnapshot {
 	snapDeb.prune(alive)
 
 	s.LocalSession, s.LocalRTT = localSessionFrom(local, s.Main, v)
+	for _, p := range s.Peers {
+		if p.ID == s.Local.BasePeer && p.Linked {
+			s.LocalSession = true
+		}
+	}
 
 	timedStep("traffic", func() {
 		s.Traffic = trafficSample(v.devData, v.carrierRx, v.carrierTx, v.carrierOK, v.devAt)
@@ -484,7 +568,12 @@ func buildSnapshot() *HubSnapshot {
 		s.LocalRx, s.LocalTx = localTraffic(local, v)
 	})
 	s.PublicIP = detectPublicIPCached()
-	s.FrpSince = frpSinceCached(local.FrpSvc)
+	s.PublicIPs, s.PublicIPv6 = publicIPs(v.addrShow, s.PublicIP)
+	since := local.FrpSvc
+	if since == "" && len(recs) > 0 {
+		since = recs[0].FrpsSvc // no first tunnel
+	}
+	s.FrpSince = frpSinceCached(since)
 
 	snapIcmp.setTargets(icmpTargets(s))
 	snapProbe.schedule(time.Now(), probeQueries(s))
@@ -496,15 +585,20 @@ func buildSnapshot() *HubSnapshot {
 	return s
 }
 
-// localTraffic is the base tunnel's counters: the gre-tunnel interface, the
-// Backhaul unit's port counters, or (Bagher only) all carrier counters.
+// localTraffic is the base tunnel's counters: the gre-tunnel interface plus
+// its FRP or Backhaul port counters, or (Bagher only) all carrier counters.
+// Both are summed as for the hub's main tunnel (mainTunnelFrom): a foreign
+// server whose FRP or Backhaul dials the Iran hub's public IP next to an idle
+// GRE showed almost no speed on its link while the Live traffic card,
+// which counts the ports, showed MB/s. Traffic inside GRE is not counted
+// twice: the port counters match the uplink interface only.
 func localTraffic(st tunnelStatus, v *hostView) (rx, tx *uint64) {
+	var gr, gt *uint64
 	if st.Gre.Exists {
-		if rx, tx = v.traffic("gre-tunnel"); rx != nil {
-			return rx, tx
-		}
+		gr, gt = v.traffic("gre-tunnel")
 	}
-	if rx, tx = v.carrierTraffic(st.FrpSvc); rx != nil {
+	cr, ct := v.carrierTraffic(st.FrpSvc)
+	if rx, tx = sumCounters(gr, gt, cr, ct); rx != nil {
 		return rx, tx
 	}
 	if st.FrpSvc == "" && !st.Gre.Exists { // Bagher only: its links
@@ -587,7 +681,21 @@ func snapshotTick() bool {
 	historyOnSnapshot(snap)
 	usageOnSnapshot(snap)
 	carrierAdvisorOnSnapshot(snap)
+	autopilotOnSnapshot(snap)
+	watchdogOnSnapshot(snap)
 	return true
+}
+
+// snapshotRebuild replaces the published snapshot now, after a change the next
+// page load must show (a removed tunnel stayed on it until the next tick).
+func snapshotRebuild() {
+	if snapPtr.Load() == nil {
+		return
+	}
+	for until := time.Now().Add(3 * time.Second); snapBuilding.Load() && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond) // a build that began before the change
+	}
+	snapshotTick()
 }
 
 // currentSnapshot returns the latest snapshot. Before the first one exists the

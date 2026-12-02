@@ -35,7 +35,7 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-SETUP-06` | 400 | invalid peer GRE IP | Use the suggested 10.x address or another private IPv4. |
 | `E-SETUP-07` | 400 | frp port must be 1-65535 | Use any free port 1-65535 (default is random 20000-60000). |
 | `E-SETUP-08` | 400 | token from Iran side is required | Copy the token shown on the Iran panel into this form — or paste the whole hsh1_... bundle (it fills every field). |
-| `E-SETUP-09` | 400 | token too long (max 128, bundles longer than 256 rejected) | Paste the token/bundle as-is; do not add extra text. |
+| `E-SETUP-09` | 400 | token too long (max 128, bundles longer than 8192 rejected) | Paste the token/bundle as-is; do not add extra text. |
 | `E-SETUP-10` | 400 | at least one reverse port is required (e.g. 443, 2083) | Add the ports clients will connect to. If your bundle has no ports (e.g. ends with __fou...), enter ports manually in the Reverse Ports field. |
 
 ## E-PEER-xx — Multi-peer registry
@@ -79,6 +79,8 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-UPDATE-07` | 502 | checksum verification failed | Downloaded binary or script failed SHA256 checksum check. |
 | `E-UPDATE-08` | 400 | invalid update channel | Channel must be stable or dev. |
 | `E-UPDATE-09` | 500 | new version did not start (rolled back) | The panel went back to the previous version. Check the Logs tab, then try again or pick another version. |
+| `E-UPDATE-10` | 500 | FRP was not upgraded (old FRP kept) | The download failed, a config did not pass the new FRP's check, or a service did not come back. Run hashem cores-upgrade on the server to see which. |
+| `E-UPDATE-11` | 400 | cannot update the other servers | Pick linked Iran hubs or foreign servers of this server's tunnels that answer; only one such update runs at a time. |
 
 ## E-GRE-xx — GRE interface and ping diagnostics
 
@@ -237,6 +239,14 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | --- | --- | --- | --- |
 | `E-SPOOF-01` | 400 | the spoof bundle could not be made | Fill in what the message names in the Spoof form, then make the bundle again. |
 
+## E-DANGER-xx — DANGER
+
+| Code | HTTP | Meaning | What to do |
+| --- | --- | --- | --- |
+| `E-DANGER-01` | 400 | not confirmed | Type DELETE ALL TUNNELS in the box, exactly, to remove every tunnel. |
+| `E-DANGER-02` | 403 | wrong password | Enter this panel's login password to remove every tunnel. |
+| `E-DANGER-03` | 409 | already removing the tunnels | A reset is running: wait for it to finish. |
+
 ## E-LIC-xx — LIC
 
 | Code | HTTP | Meaning | What to do |
@@ -260,6 +270,29 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-XRAY-06` | 404 | no such Xray link | Reload the page: the link may have been removed. |
 | `E-XRAY-07` | 409 | an Xray-core install is already running | Wait for it to finish; the tab shows its progress. |
 
+## E-CUST-xx — CUST
+
+| Code | HTTP | Meaning | What to do |
+| --- | --- | --- | --- |
+| `E-CUST-01` | 400 | bad customers request | Reload the page and try again. |
+| `E-CUST-02` | 400 | invalid customer or plan | The detail names the field; fix it and try again. |
+| `E-CUST-03` | 409 | a foreign server's ports are not usable | The detail names the port and what holds it: pick another port. |
+| `E-CUST-04` | 404 | unknown customer or foreign server | Refresh the page; it may have been removed. |
+| `E-CUST-05` | 409 | not possible in the customer's current state | The detail says what to do first (renew, reset the usage, or set an address). |
+| `E-CUST-06` | 500 | cannot save customers.json | Disk write failed: check free space and /etc/gre-panel permissions. |
+
+## E-NODE-xx — NODE
+
+| Code | HTTP | Meaning | What to do |
+| --- | --- | --- | --- |
+| `E-NODE-01` | 400 | bad nodes request | The detail names the field; fix it and try again. |
+| `E-NODE-02` | 409 | not possible in this panel's role | The detail says what to do first (leave the central, remove the nodes, or make this panel the central). |
+| `E-NODE-03` | 404 | unknown node | Refresh the page; it may have been removed. |
+| `E-NODE-04` | 502 | the node or server cannot be reached | Check the address and that the server is up; the detail has the network error. |
+| `E-NODE-05` | 500 | cannot save the node settings | The detail names the file: check free space and /etc/gre-panel permissions. |
+| `E-NODE-06` | 403 | not available through the central | Open the node's own panel for this (terminal, logins and the panel's access settings stay local). |
+| `E-NODE-07` | 409 | a tunnel job on these servers is running | Wait for it to finish (its log is on the Nodes page), then try again. |
+
 ## E-SSHFWD-xx — SSHFWD
 
 | Code | HTTP | Meaning | What to do |
@@ -280,7 +313,7 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-CLUSTER-01` | 400 | bad cluster request | Reload the page and try again. |
 | `E-CLUSTER-02` | 400 | invalid cluster value | Check the port (1-65535), protocol (tcp, udp, both), mode, weight (1-100) and priority (0-1000). |
 | `E-CLUSTER-03` | 409 | the port is already used | Pick a port that is not another pool, the panel port or a tunnel's control port. |
-| `E-CLUSTER-04` | 400 | unknown tunnel | Use a tunnel of this server: 0 is the main tunnel, N is peer N (Tunnel tab). |
+| `E-CLUSTER-04` | 400 | unknown tunnel | Use a tunnel of this server: 0 is the tunnel made in Setup, N is peer N (Tunnel tab). |
 | `E-CLUSTER-05` | 404 | no such pool or hub | Reload the Cluster tab: it may have been removed already. |
 | `E-CLUSTER-06` | 500 | cannot save cluster.json | Check that /etc/gre-panel is writable (disk full or read-only?). |
 | `E-CLUSTER-07` | 400 | invalid code or bundle | Copy the whole code again: hc1_ for an Iran hub, hsh1_/bh1_/gh1_ for a tunnel bundle. |
@@ -297,4 +330,14 @@ lines in the Logs tab. `HTTP 0` means the code is a log annotation, not an HTTP 
 | `E-ACCESS-02` | 401 | current password is incorrect | Verify your current password before changing access settings. |
 | `E-ACCESS-03` | 409 | port conflict detected | The requested port is reserved or used by a tunnel/proxy. Pick a free port. |
 
-Total: 156 codes.
+## E-TG-xx — TG
+
+| Code | HTTP | Meaning | What to do |
+| --- | --- | --- | --- |
+| `E-TG-01` | 502 | telegram bot cannot reach Telegram | Check the bot token and the route in Settings → Telegram bot. On the automatic route a blocked server goes through its tunnels: the foreign server's panel must be running. Each server needs a bot of its own. |
+| `E-TG-02` | 502 | telegram bot message not sent | Telegram refused or could not be reached: see the detail. |
+| `E-TG-03` | 500 | telegram bot update failed | An internal error while answering a Telegram message: see the detail. |
+| `E-TG-04` | 400 | bad telegram bot request | Check the request parameters. |
+| `E-TG-05` | — | one Telegram bot | Informational: the bot and the watchdog's alerts are one bot now; the other token is no longer used. |
+
+Total: 179 codes.

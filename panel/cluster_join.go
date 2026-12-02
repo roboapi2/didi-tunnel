@@ -10,10 +10,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +36,7 @@ type joinedHub struct {
 	Active  bool   `json:"active"`
 	Session bool   `json:"session"`
 	First   bool   `json:"first,omitempty"`
+	Conf    string `json:"-"` // its client config (holds its token: setup_plan.go link proofs)
 }
 
 func hubsFile() string { return filepath.Join(configDir, "hubs.json") }
@@ -54,6 +58,7 @@ func readJoinedHubs() []joinedHub {
 			IranGre string `json:"iran_gre"`
 			Dial    string `json:"dial"`
 			Ports   []int  `json:"ports"`
+			Conf    string `json:"conf"`
 		} `json:"hubs"`
 	}
 	if json.Unmarshal(data, &v) != nil {
@@ -62,7 +67,55 @@ func readJoinedHubs() []joinedHub {
 	out := make([]joinedHub, 0, len(v.Hubs))
 	for _, h := range v.Hubs {
 		out = append(out, joinedHub{ID: h.ID, Name: h.Name, IranPub: h.IranPub, Engine: h.Engine, Svc: h.Svc,
-			GreIf: h.GreIf, Port: h.Port, IranGre: h.IranGre, Dial: h.Dial, Ports: h.Ports})
+			GreIf: h.GreIf, Port: h.Port, IranGre: h.IranGre, Dial: h.Dial, Ports: h.Ports, Conf: h.Conf})
+	}
+	return out
+}
+
+// hubLive is a joined Iran hub as the snapshot sees it.
+type hubLive struct {
+	joinedHub
+	GreUp       bool     `json:"gre_up"`
+	FrpUp       bool     `json:"frp_up"`
+	Rx          *uint64  `json:"rx"`
+	Tx          *uint64  `json:"tx"`
+	HealthState string   `json:"health_state"`
+	Reasons     []string `json:"reasons"`
+	LatencyMs   float64  `json:"latency_ms"`
+	LatencyKind string   `json:"latency_kind"`
+}
+
+func (h joinedHub) noGre() bool { return h.GreIf == "" || h.GreIf == "none" }
+
+// liveHubsFrom derives the joined hubs' state from a collected host view.
+func liveHubsFrom(v *hostView, hubs []joinedHub) []hubLive {
+	var out []hubLive
+	for _, h := range hubs {
+		l := hubLive{joinedHub: h, GreUp: v.inner[h.GreIf] != "", FrpUp: v.active[h.Svc]}
+		if h.noGre() {
+			l.GreUp = l.FrpUp
+		}
+		l.Active = l.FrpUp
+		var found []ssSession
+		for _, c := range v.sessions {
+			if (c.RHost == normHost(h.IranPub) || (h.IranGre != "" && c.RHost == h.IranGre)) && slices.Contains(controlPorts(h.Port), c.RPort) {
+				found = append(found, c)
+			}
+		}
+		l.Session = l.FrpUp && len(found) > 0
+		cr, ct := v.carrierTraffic(h.Svc)
+		if !h.noGre() {
+			gr, gt := v.traffic(h.GreIf)
+			cr, ct = sumCounters(gr, gt, cr, ct)
+		}
+		l.Rx, l.Tx = cr, ct
+		sig := LinkSignals{ServiceActive: l.FrpUp, GreIfUp: l.GreUp, Session: l.Session, TCPRTTms: -1, ICMPms: -1, TrafficFlowing: v.flowing[h.GreIf]}
+		if l.Session {
+			sig.TCPRTTms = minRTT(found)
+		}
+		e := ComputeHealth(sig)
+		l.HealthState, l.Reasons, l.LatencyMs, l.LatencyKind = e.State, e.Reasons, e.LatencyMs, e.LatencyKind
+		out = append(out, l)
 	}
 	return out
 }
@@ -84,7 +137,7 @@ func joinedHubsView() []joinedHub {
 	joinedAt = time.Now()
 	s := lbSnapshot()
 	var out []joinedHub
-	if s != nil && strings.HasPrefix(s.Local.Role, "foreign") {
+	if s != nil && strings.HasPrefix(s.Local.Role, "foreign") && hasFirstTunnel(s.Local) { // the first may be removed
 		out = append(out, joinedHub{ID: 1, Name: "First hub", IranPub: s.Local.RemotePub, Svc: s.Local.FrpSvc,
 			Port: s.Local.BindPort, Active: s.Local.FrpUp, Session: s.LocalSession, First: true})
 	}
@@ -119,6 +172,39 @@ func joinedHubsView() []joinedHub {
 	return out
 }
 
+// hubFrpcGlued is the line join-hub of 3.0.x and 3.1 wrote into frpc-hN.toml:
+// the tcpMux line ran into the next one ("transport.tcpMux = falsetransport.
+// heartbeatInterval = 15"), so frpc refused the file and never started.
+var hubFrpcGlued = regexp.MustCompile(`(?m)^(transport\.tcpMux(?:KeepaliveInterval)? = (?:true|false|\d+))(transport\.)`)
+
+// fixHubFrpc splits the glued line; false when there is none.
+func fixHubFrpc(b []byte) ([]byte, bool) {
+	if !hubFrpcGlued.Match(b) {
+		return b, false
+	}
+	return hubFrpcGlued.ReplaceAll(b, []byte("$1\n$2")), true
+}
+
+// repairHubFrpc fixes the frpc config of every extra FRP hub on start and
+// restarts its client (issue 14).
+func repairHubFrpc() {
+	for _, h := range readJoinedHubs() {
+		if h.Engine != "frp" || h.Conf == "" || !strings.HasPrefix(h.Svc, "frpc-h") {
+			continue
+		}
+		b, err := os.ReadFile(h.Conf)
+		if err != nil {
+			continue
+		}
+		fixed, ok := fixHubFrpc(b)
+		if !ok || os.WriteFile(h.Conf, fixed, 0600) != nil {
+			continue
+		}
+		log.Printf("[cluster] %s: fixed a broken line in %s, restarting it", h.Svc, h.Conf)
+		_, _ = runCmdTimeout(30*time.Second, "systemctl", "restart", h.Svc)
+	}
+}
+
 // runHashemCluster runs a hashem.sh subcommand for the cluster (join-hub,
 // leave-hub), which installs units and may download a core.
 func runHashemCluster(timeout time.Duration, args ...string) (string, error) {
@@ -136,6 +222,8 @@ func runHashemCluster(timeout time.Duration, args ...string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(stripANSI(string(out))), err
 }
+
+var joinHubMu sync.Mutex
 
 func handleClusterJoinHub(w http.ResponseWriter, r *http.Request) {
 	if proRequired(w, r, "cluster", "Cluster") {
@@ -162,7 +250,14 @@ func handleClusterJoinHub(w http.ResponseWriter, r *http.Request) {
 		}
 		args = append(args, "--name", n)
 	}
+	// one join at a time: two would race on the next hub number (two frpc-hN
+	// units for one hub), e.g. when a hub asks again after a timeout
+	if !joinHubMu.TryLock() {
+		writeAPIError(w, r, "E-CLUSTER-11", "a join of another Iran hub is running already on this server: wait for it, then look at Cluster")
+		return
+	}
 	out, err := runHashemCluster(4*time.Minute, args...)
+	joinHubMu.Unlock()
 	joinedMu.Lock()
 	joinedAt = time.Time{}
 	joinedMu.Unlock()
@@ -193,5 +288,6 @@ func handleClusterLeaveHub(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, "E-CLUSTER-11", lastLines(out, 6))
 		return
 	}
+	snapshotRebuild()
 	writeJSON(w, map[string]any{"status": "ok"})
 }

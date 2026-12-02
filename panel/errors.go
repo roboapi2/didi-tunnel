@@ -19,6 +19,7 @@ package main
 //   E-SYS-xx     host tooling (journalctl/systemctl missing)
 //   E-WD-xx      watchdog / telegram alerts / backup
 //   E-XRAY-xx    Xray tunnel (links, ports, the core)
+//   E-CUST-xx    sold customer tunnels (customers, plans, links)
 
 import (
 	"encoding/json"
@@ -60,7 +61,7 @@ var errCatalog = map[string]errInfo{
 	"E-SETUP-06": {400, "invalid peer GRE IP", "Use the suggested 10.x address or another private IPv4."},
 	"E-SETUP-07": {400, "frp port must be 1-65535", "Use any free port 1-65535 (default is random 20000-60000)."},
 	"E-SETUP-08": {400, "token from Iran side is required", "Copy the token shown on the Iran panel into this form — or paste the whole hsh1_... bundle (it fills every field)."},
-	"E-SETUP-09": {400, "token too long (max 128, bundles longer than 256 rejected)", "Paste the token/bundle as-is; do not add extra text."},
+	"E-SETUP-09": {400, "token too long (max 128, bundles longer than 8192 rejected)", "Paste the token/bundle as-is; do not add extra text."},
 	"E-SETUP-10": {400, "at least one reverse port is required (e.g. 443, 2083)", "Add the ports clients will connect to. If your bundle has no ports (e.g. ends with __fou...), enter ports manually in the Reverse Ports field."},
 	// peers
 	"E-PEER-01":     {409, "peer table full (maximum foreign servers reached)", "Remove one peer card before adding another, or increase GRE_MAX_PEERS in environment variables."},
@@ -93,6 +94,11 @@ var errCatalog = map[string]errInfo{
 	"E-UPDATE-07": {502, "checksum verification failed", "Downloaded binary or script failed SHA256 checksum check."},
 	"E-UPDATE-08": {400, "invalid update channel", "Channel must be stable or dev."},
 	"E-UPDATE-09": {500, "new version did not start (rolled back)", "The panel went back to the previous version. Check the Logs tab, then try again or pick another version."},
+	"E-UPDATE-10": {500, "FRP was not upgraded (old FRP kept)", "The download failed, a config did not pass the new FRP's check, or a service did not come back. Run hashem cores-upgrade on the server to see which."},
+	"E-UPDATE-11": {400, "cannot update the other servers", "Pick linked Iran hubs or foreign servers of this server's tunnels that answer; only one such update runs at a time."},
+	"E-DANGER-01": {400, "not confirmed", "Type DELETE ALL TUNNELS in the box, exactly, to remove every tunnel."},
+	"E-DANGER-02": {403, "wrong password", "Enter this panel's login password to remove every tunnel."},
+	"E-DANGER-03": {409, "already removing the tunnels", "A reset is running: wait for it to finish."},
 	// license & premium
 	"E-LIC-01": {403, "premium license required for this feature", "Activate a valid Premium license key in Settings to unlock this feature."},
 	"E-LIC-02": {400, "invalid license key format", "Check that the complete license string was pasted without extra spaces or line breaks."},
@@ -117,6 +123,20 @@ var errCatalog = map[string]errInfo{
 	"E-XRAY-07": {409, "an Xray-core install is already running", "Wait for it to finish; the tab shows its progress."},
 	// speed and volume limits
 	"E-LIMIT-01": {400, "bad limits request", "The detail names the field; fix it and try again."},
+	// sold customer tunnels
+	"E-CUST-01": {400, "bad customers request", "Reload the page and try again."},
+	"E-CUST-02": {400, "invalid customer or plan", "The detail names the field; fix it and try again."},
+	"E-CUST-03": {409, "a foreign server's ports are not usable", "The detail names the port and what holds it: pick another port."},
+	"E-CUST-04": {404, "unknown customer or foreign server", "Refresh the page; it may have been removed."},
+	"E-CUST-05": {409, "not possible in the customer's current state", "The detail says what to do first (renew, reset the usage, or set an address)."},
+	"E-NODE-01": {400, "bad nodes request", "The detail names the field; fix it and try again."},
+	"E-NODE-02": {409, "not possible in this panel's role", "The detail says what to do first (leave the central, remove the nodes, or make this panel the central)."},
+	"E-NODE-03": {404, "unknown node", "Refresh the page; it may have been removed."},
+	"E-NODE-04": {502, "the node or server cannot be reached", "Check the address and that the server is up; the detail has the network error."},
+	"E-NODE-07": {409, "a tunnel job on these servers is running", "Wait for it to finish (its log is on the Nodes page), then try again."},
+	"E-NODE-06": {403, "not available through the central", "Open the node's own panel for this (terminal, logins and the panel's access settings stay local)."},
+	"E-NODE-05": {500, "cannot save the node settings", "The detail names the file: check free space and /etc/gre-panel permissions."},
+	"E-CUST-06": {500, "cannot save customers.json", "Disk write failed: check free space and /etc/gre-panel permissions."},
 	// log diagnostics (annotation only, also reused by status hints)
 	"E-GRE-01":     {0, "GRE interface missing / down", "Tunnel setup did not create it, or it was deleted — reinstall that peer."},
 	"E-GRE-02":     {0, "GRE ping failed (100% loss / unreachable)", "Peers cannot reach each other: firewall, wrong public IP, or GRE blocked."},
@@ -188,7 +208,7 @@ var errCatalog = map[string]errInfo{
 	"E-CLUSTER-01": {400, "bad cluster request", "Reload the page and try again."},
 	"E-CLUSTER-02": {400, "invalid cluster value", "Check the port (1-65535), protocol (tcp, udp, both), mode, weight (1-100) and priority (0-1000)."},
 	"E-CLUSTER-03": {409, "the port is already used", "Pick a port that is not another pool, the panel port or a tunnel's control port."},
-	"E-CLUSTER-04": {400, "unknown tunnel", "Use a tunnel of this server: 0 is the main tunnel, N is peer N (Tunnel tab)."},
+	"E-CLUSTER-04": {400, "unknown tunnel", "Use a tunnel of this server: 0 is the tunnel made in Setup, N is peer N (Tunnel tab)."},
 	"E-CLUSTER-05": {404, "no such pool or hub", "Reload the Cluster tab: it may have been removed already."},
 	"E-CLUSTER-06": {500, "cannot save cluster.json", "Check that /etc/gre-panel is writable (disk full or read-only?)."},
 	"E-CLUSTER-07": {400, "invalid code or bundle", "Copy the whole code again: hc1_ for an Iran hub, hsh1_/bh1_/gh1_ for a tunnel bundle."},
@@ -204,6 +224,11 @@ var errCatalog = map[string]errInfo{
 	"E-WD-01": {400, "bad watchdog request", "Check request parameters and try again."},
 	"E-WD-02": {502, "telegram alert failed", "Verify bot token, chat ID, and selected route."},
 	"E-WD-03": {500, "backup creation failed", "Check disk space and write permissions in /var/backups/hashem."},
+	"E-TG-01": {502, "telegram bot cannot reach Telegram", "Check the bot token and the route in Settings → Telegram bot. On the automatic route a blocked server goes through its tunnels: the foreign server's panel must be running. Each server needs a bot of its own."},
+	"E-TG-02": {502, "telegram bot message not sent", "Telegram refused or could not be reached: see the detail."},
+	"E-TG-03": {500, "telegram bot update failed", "An internal error while answering a Telegram message: see the detail."},
+	"E-TG-05": {0, "one Telegram bot", "Informational: the bot and the watchdog's alerts are one bot now; the other token is no longer used."},
+	"E-TG-04": {400, "bad telegram bot request", "Check the request parameters."},
 	"E-WD-04": {500, "backup restore failed", "Decryption failed or backup archive is corrupted."},
 	"E-WD-05": {502, "telegram route unreachable", "Ensure tunnel is up or switch route to direct."},
 	"E-WD-00": {0, "Watchdog settings updated", "Informational: watchdog, backup or schedule settings changed."},
@@ -228,6 +253,29 @@ var (
 
 func errorLogPath() string { return filepath.Join(configDir, "panel-errors.log") }
 
+const (
+	errLogMaxBytes = 5 << 20 // rotate at 5 MiB
+	errLogKeep     = 1       // panel-errors.log.1
+)
+
+// rotateErrorLogLocked renames a full log to .1 (the older .1 goes). A peer
+// of a removed tunnel that keeps polling with its old secret wrote an
+// E-AUTH-01 line every few seconds, tens of megabytes over time. Caller
+// holds errMu.
+func rotateErrorLogLocked(path string) {
+	fi, err := os.Stat(path)
+	if err != nil || fi.Size() < errLogMaxBytes {
+		return
+	}
+	for i := errLogKeep; i >= 1; i-- {
+		src := path
+		if i > 1 {
+			src = path + "." + strconv.Itoa(i-1)
+		}
+		_ = os.Rename(src, path+"."+strconv.Itoa(i))
+	}
+}
+
 // writeAPIError is the single way backend handlers report failures:
 // stable JSON {error_code, error, hint} + journal entry.
 func writeAPIError(w http.ResponseWriter, r *http.Request, code, detail string) {
@@ -242,7 +290,7 @@ func writeAPIError(w http.ResponseWriter, r *http.Request, code, detail string) 
 	}
 	ep := ""
 	if r != nil {
-		ep = r.Method + " " + r.URL.Path
+		ep = r.Method + " " + nodeViewRedact(r.URL.Path) // a node view's token stays out of the log
 	}
 	recordError(code, ep, msg)
 	w.Header().Set("Content-Type", "application/json")
@@ -264,13 +312,14 @@ func recordError(code, endpoint, detail string) {
 	if len(errEvents) > 200 {
 		errEvents = errEvents[len(errEvents)-200:]
 	}
-	errMu.Unlock()
 	line, _ := json.Marshal(ev)
+	rotateErrorLogLocked(errorLogPath())
 	f, err := os.OpenFile(errorLogPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err == nil {
 		_, _ = f.Write(append(line, '\n'))
 		_ = f.Close()
 	}
+	errMu.Unlock()
 }
 
 // tunnelErrFamilies are the error families about the tunnel itself. The
