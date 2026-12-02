@@ -32,7 +32,7 @@ var (
 	semverRe   = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
 	devTagRe   = regexp.MustCompile(`^dev-r(\d+)$`)
 	legacyRRe  = regexp.MustCompile(`^panel-r(\d+)$`)
-	releaseAPI = "https://api.github.com/repos/pdnczone/hashem-panel/releases"
+	releaseAPI = "https://api.github.com/repos/roboapi2/didi-tunnel/releases"
 )
 
 // validTag is the only shape of release tag the updater will ever put into a
@@ -470,7 +470,7 @@ func runningReleaseTag() string {
 }
 
 func releaseAssetURL(tag, name string) string {
-	return "https://github.com/pdnczone/hashem-panel/releases/download/" + tag + "/" + name
+	return "https://github.com/roboapi2/didi-tunnel/releases/download/" + tag + "/" + name
 }
 
 // fetchScript downloads name into dst from release `tag` and verifies it

@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, "sync/**"]
   pull_request:
   schedule:
     - cron: "17 3 * * 1"   # weekly: catches upstream/kernel drift in the lab tests
@@ -30,6 +30,12 @@ jobs:
         run: cd panel && go vet ./...
       - name: go build
         run: cd panel && go build ./...
+      - name: node core (build, vet, its tests)
+        run: |
+          cd panel
+          go vet -tags nodecore ./...
+          go build -tags nodecore ./...
+          go test -tags nodecore -count=1 -run '^(TestCore|TestNodeInfoKind)' .
       - name: go test (race)
         run: |
           cd panel
@@ -56,6 +62,9 @@ jobs:
       - name: bash -n
         run: |
           for f in hashem.sh install.sh; do bash -n "$f"; done
+      - name: panel JavaScript parses
+        run: |
+          for f in panel/app.js panel/i18n-fa.js; do node --check "$f"; done
       - name: generated docs are current
         run: |
           python3 tools/gen_docs.py
@@ -65,7 +74,7 @@ jobs:
           # the netns lab tests run in the separate `lab` job below.
           fail=0
           for t in tests/test_*.sh; do
-            case "$t" in *test_backhaul_e2e.sh|*test_backhaul_udp_lab.sh|*test_gre_backhaul_lab.sh|*test_revpath_lab.sh|*test_bagher_lab.sh|*test_traffic_lab.sh|*test_tunnel_combos_lab.sh|*test_pathtest_lab.sh|*test_cluster_lab.sh|*test_xray_lab.sh|*test_limits_lab.sh|*test_ipv6_lab.sh) continue;; esac
+            case "$t" in *test_backhaul_e2e.sh|*test_backhaul_udp_lab.sh|*test_gre_backhaul_lab.sh|*test_revpath_lab.sh|*test_bagher_lab.sh|*test_traffic_lab.sh|*test_tunnel_combos_lab.sh|*test_pathtest_lab.sh|*test_cluster_lab.sh|*test_xray_lab.sh|*test_limits_lab.sh|*test_ipv6_lab.sh|*test_customers_lab.sh|*test_nodes_lab.sh) continue;; esac
             echo "== $t"
             bash "$t" || fail=1
           done
@@ -130,6 +139,21 @@ jobs:
         run: |
           (cd panel && go test -c -o /tmp/limitslab.test .)
           sudo env "PATH=$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" LIMITS_LAB_TEST_BIN=/tmp/limitslab.test bash tests/test_limits_lab.sh
+      - name: Customers lab (tunnels sold on real FRP 0.71.0, Backhaul v0.7.2, Xray-core v26.3.27 reverse and direct, and Bagher over a real sshd with the customer's installer, one speed cap shared by every link both ways, volume against exact bytes, no bypass, cut on volume and expiry, resume, clean remove)
+        run: |
+          mkdir -p /tmp/xray-dl && cd /tmp/xray-dl
+          [[ -x xray ]] || { curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/download/v26.3.27/Xray-linux-64.zip \
+            && echo "23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae  xray.zip" | sha256sum -c - && unzip -oq xray.zip xray; }
+          cd "$GITHUB_WORKSPACE"
+          (cd panel && FRP_BIN_DIR=/tmp/frp-rel go test -count=1 -run '^TestCustomersFrpConfigsLoad$' -v . \
+            && XRAY_BIN=/tmp/xray-dl/xray BACKHAUL_BIN=/tmp/backhaul-rel/backhaul go test -count=1 -run '^TestCustomersEngineConfigsLoad$' -v . \
+            && go test -c -o /tmp/customerslab.test . && go build -o /tmp/gre-panel-lab .)
+          sudo env "PATH=$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" CUST_LAB_TEST_BIN=/tmp/customerslab.test CUST_LAB_FRP_DIR=/tmp/frp-rel \
+            CUST_LAB_BACKHAUL=/tmp/backhaul-rel/backhaul CUST_LAB_XRAY=/tmp/xray-dl/xray CUST_LAB_PANEL_BIN=/tmp/gre-panel-lab bash tests/test_customers_lab.sh
+      - name: Nodes lab (a central and a node in two namespaces, join with a code, the pinned channel, a silent firewall cut and a central restart recovered by themselves, removal; then the same with a node core)
+        run: |
+          (cd panel && go test -c -o /tmp/nodeslab.test . && go test -c -tags nodecore -o /tmp/nodeslabcore.test .)
+          sudo env "PATH=$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" NODES_LAB_TEST_BIN=/tmp/nodeslab.test NODES_LAB_CORE_BIN=/tmp/nodeslabcore.test bash tests/test_nodes_lab.sh
       - name: Backhaul UDP lab (tcpmux plus the UDP companion, UDP on the same port, TCP unharmed, kill -9 recovery, dashboard traffic counters)
         run: |
           (cd panel && go test -c -o /tmp/udplab.test .)
@@ -142,3 +166,13 @@ jobs:
           unzip -oq xray.zip xray
           cd "$GITHUB_WORKSPACE" && (cd panel && go test -c -o /tmp/xraylab.test .)
           sudo env "PATH=$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" XRAY_BIN=/tmp/xray-dl/xray XRAY_LAB_TEST_BIN=/tmp/xraylab.test bash tests/test_xray_lab.sh
+      - name: Xray lab, the reverse Reality link opened 15 times (16 parallel connections each, Xray's logs on a failure)
+        if: ${{ !cancelled() }}
+        run: |
+          [[ -x /tmp/xraylab.test ]] || exit 0
+          fails=0
+          for i in $(seq 1 15); do
+            sudo env "PATH=$PATH" XRAY_BIN=/tmp/xray-dl/xray XRAY_LAB_TEST_BIN=/tmp/xraylab.test "XRAY_LAB_ONLY=reality-direct|reality-reverse" \
+              bash tests/test_xray_lab.sh >/tmp/xl.log 2>&1 || { fails=$((fails+1)); echo "--- run $i"; grep -vE '^ok:' /tmp/xl.log; }
+          done
+          echo "$fails of 15 runs failed"; [[ $fails == 0 ]]

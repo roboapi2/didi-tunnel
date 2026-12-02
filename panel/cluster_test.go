@@ -74,7 +74,10 @@ func newClusterFixture(t *testing.T, licensed bool) *clusterFixture {
 		return out, f.icmpOK
 	}
 	resetClusterState()
+	oldPortsGo := dnsPortsGo
+	dnsPortsGo = func(f func()) { f() }
 	t.Cleanup(func() {
+		dnsPortsGo = oldPortsGo
 		configDir, procNetRoot = old, oldProc
 		lbSnapshot = saved[0].(func() *HubSnapshot)
 		lbApply = saved[1].(func(string, []string) error)
@@ -95,6 +98,7 @@ func resetClusterState() {
 	clusterCache, clusterMod = nil, time.Time{}
 	clusterMu.Unlock()
 	clusterRT = newClusterRuntime()
+	dnsStateReset()
 	clusterEvMu.Lock()
 	clusterEvs, clusterEvOK = nil, false
 	clusterEvMu.Unlock()
@@ -679,17 +683,17 @@ func TestClusterPoolAPI(t *testing.T) {
 	}
 }
 
-func TestClusterNeedsLicense(t *testing.T) {
+func TestClusterCommunityStatus(t *testing.T) {
 	newClusterFixture(t, false)
 	for _, h := range []http.HandlerFunc{handleClusterPool, handleClusterPoolDelete, handleClusterMember, handleClusterSettings,
 		handleClusterJoinCode, handleClusterHubAdd, handleClusterHubDelete, handleClusterDNS, handleClusterJoinHub, handleClusterLeaveHub} {
-		if rr := postJSON(h, `{}`); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "E-LIC-01") {
-			t.Errorf("unlicensed change allowed: %d %s", rr.Code, rr.Body)
+		if rr := postJSON(h, `{}`); strings.Contains(rr.Body.String(), "E-LIC-01") {
+			t.Errorf("Community API unexpectedly locked: %d %s", rr.Code, rr.Body)
 		}
 	}
 	rr := httptest.NewRecorder()
 	handleClusterStatus(rr, httptest.NewRequest("GET", "/x", nil))
-	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"licensed":false`) {
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"licensed":true`) {
 		t.Fatalf("status: %d %s", rr.Code, rr.Body)
 	}
 }
@@ -878,6 +882,8 @@ func TestCloudflareSync(t *testing.T) {
 	type rec struct{ ID, Content string }
 	var mu sync.Mutex
 	recs := []rec{{"r1", "5.5.5.5"}, {"r2", "6.6.6.6"}, {"r3", "9.9.9.9"}} // 9.9.9.9 is not a hub
+	ttls := map[string]int{"r1": 300, "r3": 300}                           // r1 holds a stale TTL; r3 is not ours
+	var patched []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -897,7 +903,7 @@ func TestCloudflareSync(t *testing.T) {
 			out := []map[string]any{}
 			for _, x := range recs {
 				if (r.URL.Query().Get("type") == "AAAA") == strings.Contains(x.Content, ":") {
-					out = append(out, map[string]any{"id": x.ID, "content": x.Content, "proxied": false})
+					out = append(out, map[string]any{"id": x.ID, "content": x.Content, "proxied": false, "ttl": ttls[x.ID]})
 				}
 			}
 			b, _ := json.Marshal(map[string]any{"success": true, "result": out})
@@ -909,6 +915,10 @@ func TestCloudflareSync(t *testing.T) {
 				t.Errorf("create %v", in)
 			}
 			recs = append(recs, rec{fmt.Sprintf("r%d", len(recs)+1), in["content"].(string)})
+			_, _ = io.WriteString(w, `{"success":true,"result":{}}`)
+		case r.Method == "PATCH":
+			patched = append(patched, filepath.Base(r.URL.Path))
+			ttls[filepath.Base(r.URL.Path)] = 60
 			_, _ = io.WriteString(w, `{"success":true,"result":{}}`)
 		case r.Method == "DELETE":
 			id := filepath.Base(r.URL.Path)
@@ -930,7 +940,7 @@ func TestCloudflareSync(t *testing.T) {
 	d := DNSConfig{Token: "tok", Name: "vpn.example.com", TTL: 60}
 	hubs := map[string]bool{"5.5.5.5": true, "6.6.6.6": true, "7.7.7.7": true}
 	// hub 6.6.6.6 died, 7.7.7.7 joined
-	if _, err := cfSyncA(d, []string{"5.5.5.5", "7.7.7.7"}, hubs); err != nil {
+	if _, _, err := cfSyncA(d, []string{"5.5.5.5", "7.7.7.7"}, hubs); err != nil {
 		t.Fatal(err)
 	}
 	var got []string
@@ -940,10 +950,13 @@ func TestCloudflareSync(t *testing.T) {
 	if strings.Join(got, ",") != "5.5.5.5,9.9.9.9,7.7.7.7" {
 		t.Fatalf("records %v (9.9.9.9 is not ours and must stay)", got)
 	}
+	if fmt.Sprint(patched) != "[r1]" {
+		t.Fatalf("TTL patched on %v: only r1 (ours, stale TTL) should change", patched)
+	}
 	// IPv6 hubs get AAAA records, beside the A ones
 	hubs["2001:db8::5"], hubs["2001:db8::6"] = true, true
 	recs = append(recs, rec{"r9", "2001:db8::6"}) // hub 2001:db8::6 died
-	if _, err := cfSyncA(d, []string{"5.5.5.5", "7.7.7.7", "2001:db8::5"}, hubs); err != nil {
+	if _, _, err := cfSyncA(d, []string{"5.5.5.5", "7.7.7.7", "2001:db8::5"}, hubs); err != nil {
 		t.Fatal(err)
 	}
 	got = nil
@@ -954,11 +967,11 @@ func TestCloudflareSync(t *testing.T) {
 		t.Fatalf("records with IPv6 %v", got)
 	}
 	d.Token = "bad"
-	if _, err := cfSyncA(d, []string{"5.5.5.5"}, hubs); err == nil || !strings.Contains(err.Error(), "Invalid API Token") || strings.Contains(err.Error(), "bad") {
+	if _, _, err := cfSyncA(d, []string{"5.5.5.5"}, hubs); err == nil || !strings.Contains(err.Error(), "Invalid API Token") || strings.Contains(err.Error(), "bad") {
 		t.Fatalf("token error %v", err)
 	}
 	d.Token, d.Name = "tok", "vpn.other.org"
-	if _, err := cfSyncA(d, nil, hubs); err == nil || !strings.Contains(err.Error(), "no Cloudflare zone") {
+	if _, _, err := cfSyncA(d, nil, hubs); err == nil || !strings.Contains(err.Error(), "no Cloudflare zone") {
 		t.Fatalf("zone error %v", err)
 	}
 }

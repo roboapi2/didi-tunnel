@@ -23,7 +23,7 @@ If you discover a security vulnerability in `hashem-panel`, please report it res
 
 1. **Do not create a public GitHub issue.**
 2. Send an email to the security maintainers with a detailed description, reproduction steps, and proof-of-concept (PoC) at:
-   - `security@pdnc.zone` or open a private [GitHub Security Advisory](https://github.com/pdnczone/hashem-panel/security/advisories/new).
+   - `security@pdnc.zone` or open a private [GitHub Security Advisory](https://github.com/roboapi2/didi-tunnel/security/advisories/new).
 3. You will receive an acknowledgment within 48 hours.
 4. Security patches will be issued within 7 days of confirmation.
 

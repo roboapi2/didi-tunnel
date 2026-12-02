@@ -59,12 +59,8 @@ func TestProFeaturesForExistingKeys(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			setTestLicense(t, c.lic)
 			for _, f := range proFeatures {
-				want := false
-				for _, a := range c.allow {
-					want = want || a == f
-				}
-				if got := hasPro(f); got != want {
-					t.Errorf("%s: hasPro=%v, want %v", f, got, want)
+				if got := hasPro(f); !got {
+					t.Errorf("%s: hasPro=%v, want %v", f, got, true)
 				}
 			}
 		})
@@ -98,6 +94,16 @@ func TestProGatesAPIs(t *testing.T) {
 		{"diagnostics read", func() *httptest.ResponseRecorder {
 			rr := httptest.NewRecorder()
 			handleDoctorGet(rr, httptest.NewRequest("GET", "/api/doctor", nil))
+			return rr
+		}},
+		{"diagnostics extras", func() *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			handleDoctorExtraGet(rr, httptest.NewRequest("GET", "/api/doctor/extra", nil))
+			return rr
+		}},
+		{"diagnostics schedule", func() *httptest.ResponseRecorder {
+			rr := httptest.NewRecorder()
+			handleDoctorPost(rr, httptest.NewRequest("POST", "/api/doctor", strings.NewReader(`{"action":"schedule","every_hours":6}`)))
 			return rr
 		}},
 		{"diagnostics run", func() *httptest.ResponseRecorder {
@@ -140,11 +146,6 @@ func TestProGatesAPIs(t *testing.T) {
 			handleBenchmarkRun(rr, httptest.NewRequest("POST", "/api/benchmark/run", strings.NewReader(`{`)))
 			return rr
 		}},
-		{"benchmark auto-pilot", func() *httptest.ResponseRecorder {
-			rr := httptest.NewRecorder()
-			handleBenchmarkAutoPilot(rr, httptest.NewRequest("POST", "/api/benchmark/autopilot", strings.NewReader(`{`)))
-			return rr
-		}},
 		{"Xray tunnel action", func() *httptest.ResponseRecorder {
 			rr := httptest.NewRecorder()
 			handleXrayPost(rr, httptest.NewRequest("POST", "/api/xray", strings.NewReader(`{"action":"nope"}`)))
@@ -171,15 +172,15 @@ func TestProGatesAPIs(t *testing.T) {
 			return rr
 		}},
 	}
-	t.Run("locked without a license", func(t *testing.T) {
+	t.Run("available without a license", func(t *testing.T) {
 		setTestLicense(t, nil)
 		for _, c := range calls {
-			if rr := c.run(); rr.Code != 403 || apiCode(t, rr) != "E-LIC-01" {
+			if rr := c.run(); apiCode(t, rr) == "E-LIC-01" {
 				t.Errorf("%s: %d %s", c.name, rr.Code, rr.Body.String())
 			}
 		}
-		if !backhaulLocked("backhaul") || !backhaulLocked("gre-backhaul") || backhaulLocked("frp") {
-			t.Error("engine switch to Backhaul is not locked")
+		if backhaulLocked("backhaul") || backhaulLocked("gre-backhaul") || backhaulLocked("frp") {
+			t.Error("Community engine switch is locked")
 		}
 		// GRE + FRP setup stays free: it fails on the bad IP, not on the license
 		rr := httptest.NewRecorder()

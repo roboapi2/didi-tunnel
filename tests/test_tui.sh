@@ -59,7 +59,7 @@ has "$(step down)" "›  2  Setup" "arrow down moves the selection"
 has "$(step enter)" "From a bundle (recommended)" "enter opens Setup"
 has "$(step esc)" "›  2  Setup" "esc goes back and keeps the row"
 has "$(step 12)" "Two-factor sign-in" "number 12 opens Settings"
-has "$(step 6)" "Performance needs a Hashem Pro license" "a Pro menu without a license offers the key"
+has "$(step 6)" "Proxy encryption:" "Community Performance menu opens without activation"
 has "$(step q)" "Bye." "q leaves the app"
 has "$out" "@@ exited" "the app exits"
 

@@ -124,67 +124,17 @@ func TestSSHFwdDefaultConfig(t *testing.T) {
 	}
 }
 
-func TestSSHFwdLicenseGating(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "hashem-lic-test-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	oldConfigDir := configDir
-	configDir = tmpDir
-	defer func() { configDir = oldConfigDir }()
-
-	// Ensure no active license in memory or disk
-	_ = os.Remove(filepath.Join(configDir, "license.key"))
-	activeLicenseMu.Lock()
-	oldLic := activeLicense
-	activeLicense = nil
-	activeLicenseMu.Unlock()
-	defer func() {
-		activeLicenseMu.Lock()
-		activeLicense = oldLic
-		activeLicenseMu.Unlock()
-	}()
-
-	// Test get_bundle gating via API
-	bodyBundle := `{"action":"get_bundle"}`
-	reqBundle := httptest.NewRequest("POST", "/api/ssh-fwd", strings.NewReader(bodyBundle))
-	recBundle := httptest.NewRecorder()
-	handleSSHFwdPost(recBundle, reqBundle)
-	if recBundle.Code != http.StatusForbidden {
-		t.Fatalf("expected status 403 Forbidden for un-licensed get_bundle, got %d", recBundle.Code)
-	}
-
-	// Test apply_bundle gating via API
-	bodyApply := `{"action":"apply_bundle","bundle":"BAGHER:123"}`
-	reqApply := httptest.NewRequest("POST", "/api/ssh-fwd", strings.NewReader(bodyApply))
-	recApply := httptest.NewRecorder()
-	handleSSHFwdPost(recApply, reqApply)
-	if recApply.Code != http.StatusForbidden {
-		t.Fatalf("expected status 403 Forbidden for un-licensed apply_bundle, got %d", recApply.Code)
-	}
-
-	// Test Bagher mode gating via API
-	body := `{"action":"enable","mode":"bagher","remote_host":"1.2.3.4"}`
-	req := httptest.NewRequest("POST", "/api/ssh-fwd", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-
-	handleSSHFwdPost(rec, req)
-
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected status 403 Forbidden for un-licensed Bagher Engine, got %d (body: %s)", rec.Code, rec.Body.String())
-	}
-
-	var res map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatalf("invalid json returned: %v", err)
-	}
-	if res["error_code"] != "E-LIC-01" {
-		t.Fatalf("expected error_code E-LIC-01, got %v", res["error_code"])
-	}
-	if !strings.Contains(res["error"].(string), "Bagher Engine requires a valid Premium license") {
-		t.Fatalf("unexpected error message: %v", res["error"])
+func TestSSHFwdCommunityValidation(t *testing.T) {
+	setTestLicense(t, nil)
+	for _, tc := range []struct{ body, code string }{
+		{`{"action":"get_bundle"}`, "E-SSHFWD-02"},
+		{`{"action":"apply_bundle","bundle":"BAGHER:123"}`, "E-SSHFWD-07"},
+	} {
+		rr := httptest.NewRecorder()
+		handleSSHFwdPost(rr, httptest.NewRequest("POST", "/api/ssh-fwd", strings.NewReader(tc.body)))
+		if rr.Code != 400 || apiCode(t, rr) != tc.code {
+			t.Fatalf("invalid bundle input: %d %s", rr.Code, rr.Body.String())
+		}
 	}
 }
 
@@ -330,8 +280,9 @@ func TestSSHFwdServiceBackoff(t *testing.T) {
 	if !strings.Contains(svc, "RestartSec=15") {
 		t.Fatalf("expected RestartSec=15 for fail2ban protection, got:\n%s", svc)
 	}
-	if !strings.Contains(svc, "StartLimitIntervalSec=120") {
-		t.Fatalf("expected StartLimitIntervalSec=120 in service unit, got:\n%s", svc)
+	// in [Unit]: systemd ignores the key in [Service]
+	if !strings.Contains(svc, "[Unit]") || !strings.Contains(strings.SplitN(svc, "[Service]", 2)[0], "StartLimitIntervalSec=0") {
+		t.Fatalf("expected StartLimitIntervalSec=0 in [Unit], got:\n%s", svc)
 	}
 	if !strings.Contains(svc, "After=network-online.target hashem-bagher-frps.service") {
 		t.Fatalf("the carrier must start after frps, got:\n%s", svc)

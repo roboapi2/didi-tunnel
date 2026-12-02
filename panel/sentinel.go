@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,6 +33,66 @@ type SentinelConfig struct {
 	IsIranDecided bool   `json:"is_iran_decided"`
 	HasLicense    bool   `json:"has_license"`
 	Version       string `json:"version"`
+	// HTTPS: Sentinel serves the panel's certificate; Host is the name on it.
+	HTTPS bool   `json:"https"`
+	Host  string `json:"host,omitempty"`
+	// Health is Sentinel's own summary from status.json, when it has written one.
+	Health *SentinelHealth `json:"health,omitempty"`
+}
+
+// SentinelHealth is status.json (schema 1), which Sentinel rewrites after every
+// round of checks. It holds config names and states only: no links or addresses.
+type SentinelHealth struct {
+	Schema             int             `json:"schema"`
+	GeneratedAt        int64           `json:"generated_at"`
+	SentinelVersion    string          `json:"sentinel_version"`
+	Interval           int64           `json:"interval"`
+	Counts             map[string]int  `json:"counts"`
+	Total              int             `json:"total"`
+	Enabled            int             `json:"enabled"`
+	Worst              []SentinelWorst `json:"worst"`
+	AvgLatencyMs       *float64        `json:"avg_latency_ms"`
+	LastCheckAt        *int64          `json:"last_check_at"`
+	TelegramConfigured bool            `json:"telegram_configured"`
+	PendingAlerts      int             `json:"pending_alerts"`
+	// Stale: no round of checks for three intervals (at least 15 minutes).
+	Stale bool `json:"stale"`
+}
+
+// SentinelWorst is one config that is down or failing.
+type SentinelWorst struct {
+	Name           string `json:"name"`
+	State          string `json:"state"`
+	DownSince      *int64 `json:"down_since"`
+	LastErrorPlain string `json:"last_error_plain"`
+}
+
+func sentinelStatusPath() string { return filepath.Join(sentinelDir, "status.json") }
+
+// readSentinelHealth returns nil when the file is missing, too big, or of another schema.
+func readSentinelHealth(now time.Time) *SentinelHealth {
+	f, err := os.Open(sentinelStatusPath())
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 256<<10+1))
+	if err != nil || len(data) > 256<<10 {
+		return nil
+	}
+	var h SentinelHealth
+	if json.Unmarshal(data, &h) != nil || h.Schema != 1 || h.GeneratedAt <= 0 {
+		return nil
+	}
+	if len(h.Worst) > 5 {
+		h.Worst = h.Worst[:5]
+	}
+	limit := 3 * h.Interval
+	if limit < 900 {
+		limit = 900
+	}
+	h.Stale = now.Unix()-h.GeneratedAt > limit
+	return &h
 }
 
 // sentinelMu guards the locality config file. Installs take sentinelInstallMu
@@ -39,18 +102,111 @@ var (
 	sentinelInstallMu sync.Mutex
 )
 
+// Paths are vars so tests can point them at a temp dir.
+var (
+	sentinelDir      = "/opt/sentinel"
+	sentinelUnitPath = "/etc/systemd/system/sentinel.service"
+	// sentinelTLSDropIn makes Sentinel serve HTTPS with the panel's certificate.
+	sentinelTLSDropIn = "/etc/systemd/system/sentinel.service.d/hashem-tls.conf"
+	sentinelTLSMu     sync.Mutex
+	// sentinelSystemctlHook runs systemctl for syncSentinelTLS (tests replace it).
+	sentinelSystemctlHook = func(args ...string) {
+		_, _ = runCmdTimeout(30*time.Second, "systemctl", args...)
+	}
+)
+
 const (
-	sentinelDir         = "/opt/sentinel"
-	sentinelUnitPath    = "/etc/systemd/system/sentinel.service"
 	sentinelInstallTime = 15 * time.Minute
 	sentinelStartWait   = 25 * time.Second
 )
+
+func sentinelTLSCertPath() string { return filepath.Join(sentinelDir, "certs", "hashem.crt") }
+func sentinelTLSKeyPath() string  { return filepath.Join(sentinelDir, "certs", "hashem.key") }
+
+// sentinelTLSDropInBody points Sentinel at the panel's certificate. Sentinel
+// only knew its own self-signed one, so a domain certificate issued in the
+// panel never reached it and browsers kept warning on the Sentinel page.
+func sentinelTLSDropInBody() string {
+	return "# Written by the Hashem panel: Sentinel serves HTTPS with the panel's certificate.\n" +
+		"[Service]\n" +
+		"Environment=SENTINEL_USE_HTTPS=1\n" +
+		"Environment=SENTINEL_SSL_CERT=" + sentinelTLSCertPath() + "\n" +
+		"Environment=SENTINEL_SSL_KEY=" + sentinelTLSKeyPath() + "\n"
+}
+
+// sentinelTLSActive reports whether Sentinel was set up to use the panel's
+// certificate.
+func sentinelTLSActive() bool {
+	_, err := os.Stat(sentinelTLSDropIn)
+	return err == nil
+}
+
+// syncSentinelTLS gives Sentinel the panel's current certificate, or takes it
+// away when the panel has none, and restarts Sentinel when anything changed.
+// It runs after every issue, renew, upload or removal, at panel start and
+// after a Sentinel install. It returns true when it changed something.
+func syncSentinelTLS() bool {
+	sentinelTLSMu.Lock()
+	defer sentinelTLSMu.Unlock()
+	if !sentinelInstalled() {
+		return false
+	}
+	var crt, key []byte
+	if tlsHasCert() {
+		c, err1 := os.ReadFile(tlsCertFile())
+		k, err2 := os.ReadFile(tlsKeyFile())
+		if err1 == nil && err2 == nil {
+			if _, err := tls.X509KeyPair(c, k); err == nil {
+				crt, key = c, k
+			}
+		}
+	}
+	curDropIn, _ := os.ReadFile(sentinelTLSDropIn)
+	if crt == nil {
+		if len(curDropIn) == 0 {
+			return false
+		}
+		_ = os.Remove(sentinelTLSDropIn)
+		_ = os.Remove(sentinelTLSCertPath())
+		_ = os.Remove(sentinelTLSKeyPath())
+	} else {
+		curCrt, _ := os.ReadFile(sentinelTLSCertPath())
+		curKey, _ := os.ReadFile(sentinelTLSKeyPath())
+		if string(curDropIn) == sentinelTLSDropInBody() && bytes.Equal(curCrt, crt) && bytes.Equal(curKey, key) {
+			return false
+		}
+		if err := os.MkdirAll(filepath.Dir(sentinelTLSCertPath()), 0700); err != nil {
+			recordError("E-SENTINEL-03", "sentinel TLS", err.Error())
+			return false
+		}
+		if err := os.WriteFile(sentinelTLSKeyPath(), key, 0600); err != nil {
+			recordError("E-SENTINEL-03", "sentinel TLS", err.Error())
+			return false
+		}
+		if err := os.WriteFile(sentinelTLSCertPath(), crt, 0600); err != nil {
+			recordError("E-SENTINEL-03", "sentinel TLS", err.Error())
+			return false
+		}
+		if err := os.MkdirAll(filepath.Dir(sentinelTLSDropIn), 0755); err != nil {
+			recordError("E-SENTINEL-03", "sentinel TLS", err.Error())
+			return false
+		}
+		if err := os.WriteFile(sentinelTLSDropIn, []byte(sentinelTLSDropInBody()), 0644); err != nil {
+			recordError("E-SENTINEL-03", "sentinel TLS", err.Error())
+			return false
+		}
+	}
+	sentinelSystemctlHook("daemon-reload")
+	// try-restart: a stopped Sentinel stays stopped and picks it up on start.
+	sentinelSystemctlHook("try-restart", "sentinel.service")
+	return true
+}
 
 // CheckSentinelEligibility validates that the license has "sentinel" feature.
 // Region blocking is removed so Sentinel works smoothly anywhere.
 func CheckSentinelEligibility(serverRole, countryCode string) (bool, string) {
 	if !(HasFeature("sentinel") || HasFeature("*") || HasFeature("all")) {
-		return false, "Sentinel is included in Community edition"
+		return false, "License missing required 'sentinel' feature"
 	}
 	return true, ""
 }
@@ -89,6 +245,74 @@ func sentinelCredentialsPath() string {
 func sentinelInstalled() bool {
 	st, err := os.Stat(sentinelUnitPath)
 	return err == nil && !st.IsDir()
+}
+
+// sentinelUpgradeDelay lets the panel settle after a start before it
+// reinstalls Sentinel (tests set it to 0).
+var sentinelUpgradeDelay = 2 * time.Minute
+
+// sentinelRunInstaller runs install.sh (tests replace it).
+var sentinelRunInstaller = func(script string) ([]byte, error) {
+	return runCmdTimeout(sentinelInstallTime, "bash", script, "--yes")
+}
+
+// sentinelBundleStamp records which embedded bundle the last install ran.
+func sentinelBundleStamp() string { return filepath.Join(sentinelDir, ".hashem-bundle") }
+
+func sentinelBundleHash() string {
+	sum := sha256.Sum256(sentinelBundleFS)
+	return hex.EncodeToString(sum[:8])
+}
+
+func writeSentinelBundleStamp() {
+	_ = os.WriteFile(sentinelBundleStamp(), []byte(sentinelBundleHash()+"\n"), 0644)
+}
+
+// upgradeSentinelIfStale brings an installed Sentinel up to the bundle in this
+// panel. Sentinel's code only changed on a fresh install, so a panel update
+// never reached it, and its Xray stayed too old for Hysteria2. The installer
+// keeps the database and credentials and replaces an Xray older than it needs.
+// A Sentinel the user stopped stays stopped. Returns true when it reinstalled.
+func upgradeSentinelIfStale() bool {
+	time.Sleep(sentinelUpgradeDelay)
+	if !sentinelInstalled() {
+		return false
+	}
+	if ok, _ := CheckSentinelEligibility("", ""); !ok {
+		return false
+	}
+	if b, _ := os.ReadFile(sentinelBundleStamp()); strings.TrimSpace(string(b)) == sentinelBundleHash() {
+		return false
+	}
+	if !sentinelInstallMu.TryLock() {
+		return false // an install from the UI is running; it writes the stamp
+	}
+	defer sentinelInstallMu.Unlock()
+	wasRunning := sentinelSystemctlActive()
+	script, err := ensureSentinelInstallScript()
+	if err != nil {
+		recordError("E-SENTINEL-02", "sentinel upgrade", err.Error())
+		return false
+	}
+	if out, err := sentinelRunInstaller(script); err != nil {
+		recordError("E-SENTINEL-02", "sentinel upgrade", fmt.Sprintf("%v: %s", err, trimLen(strings.TrimSpace(string(out)), 500)))
+		if wasRunning { // the installer may have stopped it before failing
+			_ = sentinelSystemctl("start")
+		}
+		return false
+	}
+	writeSentinelBundleStamp()
+	syncSentinelTLS()
+	if !wasRunning {
+		_ = sentinelSystemctl("stop")
+	}
+	return true
+}
+
+// sentinelSystemctlActive reports whether the Sentinel service is running (tests replace it).
+var sentinelSystemctlActive = func() bool {
+	_, err := runCmdTimeout(10*time.Second, "systemctl", "is-active", "--quiet", "sentinel.service")
+	return err == nil
 }
 
 // readSentinelCredentials parses credentials.txt written by app.py.
@@ -266,12 +490,18 @@ func GetSentinelStatus() SentinelConfig {
 		HasLicense:    HasFeature("sentinel") || HasFeature("*") || HasFeature("all"),
 		IsIran:        isIran,
 		IsIranDecided: true,
-		Version:       "1.2.0",
+		Version:       "1.4.0",
 	}
 
 	cfg.Installed = sentinelInstalled()
 	if !cfg.Installed {
 		return cfg
+	}
+	if h := readSentinelHealth(time.Now()); h != nil {
+		cfg.Health = h
+		if h.SentinelVersion != "" {
+			cfg.Version = h.SentinelVersion
+		}
 	}
 	cfg.Port, cfg.Path, cfg.Password, _ = readSentinelCredentials()
 
@@ -286,7 +516,18 @@ func GetSentinelStatus() SentinelConfig {
 		}
 		cleanPath := "/" + strings.Trim(cfg.Path, "/") + "/"
 		cfg.Path = cleanPath
-		cfg.URL = "http://" + hostPort(pubHost, cfg.Port) + cleanPath
+		scheme := "http://"
+		if sentinelTLSActive() {
+			cfg.HTTPS = true
+			scheme = "https://"
+			// The certificate names the domain (or IP) it was issued for; any
+			// other host name fails the browser's check.
+			if m := tlsMetaLoad(); m != nil && m.Domain != "" {
+				cfg.Host = m.Domain
+				pubHost = m.Domain
+			}
+		}
+		cfg.URL = scheme + hostPort(pubHost, cfg.Port) + cleanPath
 	}
 
 	return cfg
@@ -371,6 +612,10 @@ func handleSentinelPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		writeSentinelBundleStamp()
+		// Serve the panel's certificate from the first start, when it has one.
+		syncSentinelTLS()
+
 		if !waitSentinelPort(true, sentinelStartWait) {
 			writeAPIError(w, r, "E-SENTINEL-03", "Sentinel was installed but its web panel did not start listening.\n"+sentinelJournalTail())
 			return
@@ -409,6 +654,7 @@ func handleSentinelPost(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, r, "E-SENTINEL-03", fmt.Sprintf("cannot remove %s: %v", sentinelUnitPath, err))
 			return
 		}
+		_ = os.Remove(sentinelTLSDropIn)
 		_, _ = runCmdTimeout(30*time.Second, "systemctl", "daemon-reload")
 		writeJSON(w, map[string]any{
 			"status":  "ok",

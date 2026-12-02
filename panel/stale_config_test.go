@@ -108,7 +108,7 @@ func TestStaleConfigActiveServiceWins(t *testing.T) {
 
 func TestStaleConfigDoctorIssue(t *testing.T) {
 	bin := staleLab(t)
-	rep := runFullDiagnostics()
+	rep := runFullDiagnostics(false)
 	issues := staleIssues(rep)
 	if len(issues) != 2 {
 		t.Fatalf("want 2 stale issues (backhaul + frpc), got %v", issues)
@@ -125,7 +125,7 @@ func TestStaleConfigDoctorIssue(t *testing.T) {
 
 	fakeBinary(t, bin, "backhaul", 0o755)
 	fakeBinary(t, bin, "frpc", 0o755)
-	if got := staleIssues(runFullDiagnostics()); len(got) != 0 {
+	if got := staleIssues(runFullDiagnostics(false)); len(got) != 0 {
 		t.Fatalf("no stale issue expected with binaries present, got %v", got)
 	}
 }
@@ -133,11 +133,8 @@ func TestStaleConfigDoctorIssue(t *testing.T) {
 func TestPerPeerBackhaulUnitSetsRole(t *testing.T) {
 	staleLab(t)
 	st := localStatusFrom(&hostView{active: map[string]bool{"backhaul-server-3": true, "backhaul-server-2": true}})
-	if st.Role != "iran (backhaul)" || st.FrpSvc != "backhaul-server-2" || !st.FrpUp {
-		t.Fatalf("per-peer backhaul unit must set role, got role=%q svc=%q up=%v", st.Role, st.FrpSvc, st.FrpUp)
-	}
-	if st.Engine != "backhaul" && st.Engine != "gre-backhaul" {
-		t.Errorf("engine should be a backhaul variant, got %q", st.Engine)
+	if st.Role != "iran (backhaul)" || st.FrpSvc != "" || st.FrpUp || hasFirstTunnel(st) {
+		t.Fatalf("per-peer units set the role and make no first tunnel, got role=%q svc=%q up=%v", st.Role, st.FrpSvc, st.FrpUp)
 	}
 }
 

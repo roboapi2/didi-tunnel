@@ -109,7 +109,7 @@ func TestForeignSwapGoesThroughTheIranServer(t *testing.T) {
 	if bins["frps"] != true || bins["backhaul"] != false {
 		t.Errorf("an engine missing here must show as missing: %v", bins)
 	}
-	if v["backhaul_pro"] != false {
+	if v["backhaul_pro"] != true {
 		t.Error("moving this server onto Backhaul needs Pro here too")
 	}
 

@@ -7,6 +7,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -29,12 +31,6 @@ var updateClient = &http.Client{Timeout: 25 * time.Second}
 const panelScriptName = "hashem.sh"
 
 func handleUpdate(w http.ResponseWriter, r *http.Request) {
-	arch, asset, err := panelAsset()
-	if err != nil {
-		writeAPIError(w, r, "E-UPDATE-05", err.Error())
-		return
-	}
-	_ = arch
 	// Optional {"tag":"vX.Y.Z"}: install that exact release, older included
 	// (downgrade). No body = newest of the channel, as before.
 	var req struct {
@@ -43,46 +39,109 @@ func handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req)
 	}
-	explicit := req.Tag != ""
-	if explicit && !validTag(req.Tag) {
-		writeAPIError(w, r, "E-UPDATE-01", "unexpected release tag")
+	res, code, err := panelUpdate(req.Tag, cfg.Username, ClientIP(r))
+	if err != nil {
+		writeAPIError(w, r, code, err.Error())
 		return
 	}
-	latest := req.Tag
+	if res.Already {
+		writeJSON(w, map[string]string{"status": "ok", "detail": res.Detail})
+		return
+	}
+	writeJSON(w, map[string]any{"status": "ok", "detail": res.Detail, "from": res.From, "to": res.To, "guarded": res.Guarded})
+	restartSoon()
+}
+
+var panelUpdateMu sync.Mutex
+
+// panelUpdateResult is what panelUpdate did.
+type panelUpdateResult struct {
+	Already  bool // nothing to install: Detail says why
+	Detail   string
+	From, To string
+	Guarded  bool
+}
+
+// panelUpdate installs release tag ("" = the newest of this server's
+// channel; a tag is installed as asked, older included). It does not
+// restart: the caller answers first, then calls restartSoon. The page, the
+// Telegram bot, a linked Iran hub and an Iran hub of this server's tunnels
+// (update_remote.go) all update through here, with the same download,
+// checksum check, rollback guard and audit lines. The string is the API
+// error code when it fails.
+func panelUpdate(tag, who, ip string) (panelUpdateResult, string, error) {
+	// one at a time: a second run (a remote hub asking again after a timeout,
+	// the page and the bot at once) would replace the .bak of the first
+	if !panelUpdateMu.TryLock() {
+		return panelUpdateResult{}, "E-UPDATE-04", errors.New("an update is running already on this server")
+	}
+	defer panelUpdateMu.Unlock()
+	_, asset, err := panelAsset()
+	if err != nil {
+		return panelUpdateResult{}, "E-UPDATE-05", err
+	}
+	explicit := tag != ""
+	if explicit && !validTag(tag) {
+		return panelUpdateResult{}, "E-UPDATE-01", errors.New("unexpected release tag")
+	}
+	latest := tag
 	if !explicit {
 		latest, _ = latestReleaseTag()
 		if latest == "" {
 			latest = "latest"
 		}
 		if latest != "latest" && !validTag(latest) {
-			writeAPIError(w, r, "E-UPDATE-01", "unexpected release tag")
-			return
+			return panelUpdateResult{}, "E-UPDATE-01", errors.New("unexpected release tag")
 		}
 	}
+	already := panelUpdateResult{Already: true, Detail: "already latest (" + displayVersion(panelVersion) + ")"}
 	if latest != "latest" && latest == panelVersion {
-		writeJSON(w, map[string]string{"status": "ok", "detail": "already latest (" + displayVersion(panelVersion) + ")"})
-		return
+		return already, "", nil
 	}
 	// never install something that is not newer than what is running
 	// (e.g. a stable host must not be "updated" to an older tag) —
 	// unless the operator picked the tag, which is how a downgrade works
 	if !explicit && latest != "latest" && !updateAvailable(panelVersion, latest, updateChannel()) {
-		writeJSON(w, map[string]string{"status": "ok", "detail": "already latest (" + displayVersion(panelVersion) + ")"})
-		return
+		return already, "", nil
 	}
 
-	LogSecurityAudit("update_initiated", cfg.Username, ClientIP(r), "from="+panelVersion+" to="+latest+" asset="+asset)
+	LogSecurityAudit("update_initiated", who, ip, "from="+panelVersion+" to="+latest+" asset="+asset)
 
+	exe, code, err := installAsset(latest, asset, who, ip)
+	if err != nil {
+		return panelUpdateResult{}, code, err
+	}
+	// Keep hashem.sh in sync with the binary
+	syncPanelScriptFrom(latest)
+
+	LogSecurityAudit("update_success", who, ip, "installed version "+latest)
+	guarded := guardUpdate(exe, panelVersion, latest)
+	return panelUpdateResult{Detail: "updated to " + displayVersion(latest) + " — restarting panel",
+		From: displayVersion(panelVersion), To: displayVersion(latest), Guarded: guarded}, "", nil
+}
+
+// restartSoon restarts the panel a second after the answer went out.
+var restartSoon = func() {
+	go func() {
+		time.Sleep(1000 * time.Millisecond)
+		restartSelf()
+	}()
+}
+
+// installAsset downloads asset of release tag ("latest": the newest), checks
+// it against that release's checksums.txt, and puts it in place of the
+// running binary (the old one is kept as .bak). It does not restart. The
+// string is the API error code when it fails.
+func installAsset(tag, asset, who, ip string) (string, string, error) {
 	var dlURL string
-	if latest == "latest" {
-		dlURL = "https://github.com/pdnczone/hashem-panel/releases/latest/download/" + asset
+	if tag == "latest" {
+		dlURL = "https://github.com/roboapi2/didi-tunnel/releases/latest/download/" + asset
 	} else {
-		dlURL = "https://github.com/pdnczone/hashem-panel/releases/download/" + latest + "/" + asset
+		dlURL = "https://github.com/roboapi2/didi-tunnel/releases/download/" + tag + "/" + asset
 	}
 	tmp, err := os.CreateTemp("", "gre-panel-update-*")
 	if err != nil {
-		writeAPIError(w, r, "E-UPDATE-04", "")
-		return
+		return "", "E-UPDATE-04", errors.New("no temporary file")
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
@@ -91,51 +150,105 @@ func handleUpdate(w http.ResponseWriter, r *http.Request) {
 	defer tmp.Close()
 
 	if err := downloadFile(dlURL, tmp); err != nil {
-		LogSecurityAudit("update_failed", cfg.Username, ClientIP(r), "download error: "+err.Error())
-		writeAPIError(w, r, "E-UPDATE-02", err.Error())
-		return
+		LogSecurityAudit("update_failed", who, ip, "download error: "+err.Error())
+		return "", "E-UPDATE-02", err
 	}
 
 	// Verify SHA256 against the release manifest. Fail-closed: an update with
 	// no manifest entry for this asset is refused (M-01) unless the operator
 	// explicitly opts out with GRE_PANEL_ALLOW_UNVERIFIED_UPDATE=1.
-	if err := verifyAssetChecksum(tmpPath, latest, asset); err != nil {
-		LogSecurityAudit("update_checksum_failed", cfg.Username, ClientIP(r), "asset="+asset+" err="+err.Error())
-		writeAPIError(w, r, "E-UPDATE-07", err.Error())
-		return
+	if err := verifyAssetChecksum(tmpPath, tag, asset); err != nil {
+		LogSecurityAudit("update_checksum_failed", who, ip, "asset="+asset+" err="+err.Error())
+		return "", "E-UPDATE-07", err
 	}
 
 	if err := verifyELF(tmpPath); err != nil {
-		LogSecurityAudit("update_failed", cfg.Username, ClientIP(r), "ELF verification failed: "+err.Error())
-		writeAPIError(w, r, "E-UPDATE-03", err.Error())
-		return
+		LogSecurityAudit("update_failed", who, ip, "ELF verification failed: "+err.Error())
+		return "", "E-UPDATE-03", err
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		writeAPIError(w, r, "E-UPDATE-04", "")
-		return
+		return "", "E-UPDATE-04", errors.New("this program's own path is not known")
 	}
 	// Swap in the new binary. Keep a .bak so a bad binary can be rolled back.
 	bak := exe + ".bak"
 	_ = os.Remove(bak)
 	if err := os.Rename(exe, bak); err != nil {
-		writeAPIError(w, r, "E-UPDATE-04", err.Error())
-		return
+		return "", "E-UPDATE-04", err
 	}
 	if err := copyFile(tmpPath, exe); err != nil {
 		_ = os.Rename(bak, exe) // roll back
-		LogSecurityAudit("update_rollback", cfg.Username, ClientIP(r), "copy failed: "+err.Error())
-		writeAPIError(w, r, "E-UPDATE-04", err.Error())
-		return
+		LogSecurityAudit("update_rollback", who, ip, "copy failed: "+err.Error())
+		return "", "E-UPDATE-04", err
 	}
 	_ = os.Chmod(exe, 0755)
-	// Keep hashem.sh in sync with the binary
-	syncPanelScriptFrom(latest)
+	return exe, "", nil
+}
 
-	LogSecurityAudit("update_success", cfg.Username, ClientIP(r), "installed version "+latest)
-	guarded := guardUpdate(exe, panelVersion, latest)
-	writeJSON(w, map[string]any{"status": "ok", "detail": "updated to " + displayVersion(latest) + " — restarting panel",
-		"from": displayVersion(panelVersion), "to": displayVersion(latest), "guarded": guarded})
+// assetFor is the release asset of a build ("gre-panel" | "hashem-node")
+// for this machine.
+func assetFor(name string) (string, error) {
+	switch runtime.GOARCH {
+	case "amd64", "arm64":
+		return name + "-linux-" + runtime.GOARCH, nil
+	}
+	return "", fmt.Errorf("unsupported arch for update: %s", runtime.GOARCH)
+}
+
+// handleUpdateKind (POST /api/update/kind {"kind":"core"|"panel"}) swaps this
+// server between the node core and the panel: the other build of the release
+// it runs, same files, same unit. To a core only on a node: a core is
+// managed by its central, and a server with neither would have no page at
+// all.
+func handleUpdateKind(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req)
+	name := ""
+	switch req.Kind {
+	case nodeKindCore:
+		name = "hashem-node"
+	case "panel":
+		name = "gre-panel"
+	default:
+		writeAPIError(w, r, "E-UPDATE-01", "kind: core or panel")
+		return
+	}
+	if name == binName() {
+		writeJSON(w, map[string]string{"status": "ok", "detail": "this server is already a " + req.Kind})
+		return
+	}
+	if self, err := nodeSelfLoad(); req.Kind == nodeKindCore && (err != nil || self.Role != nodeRoleNode) {
+		writeAPIError(w, r, "E-UPDATE-01", "only a node of a central can become a core: a core has no web panel of its own")
+		return
+	}
+	tag := runningReleaseTag()
+	if tag == "" {
+		writeAPIError(w, r, "E-UPDATE-01", "this build ("+panelVersion+") is not a release: update this server first")
+		return
+	}
+	asset, err := assetFor(name)
+	if err != nil {
+		writeAPIError(w, r, "E-UPDATE-05", err.Error())
+		return
+	}
+	who := cfg.Username
+	if nodeRelayed(r) {
+		who = "central"
+	}
+	LogSecurityAudit("kind_change", who, ClientIP(r), "to="+req.Kind+" asset="+asset+" release="+tag)
+	exe, code, err := installAsset(tag, asset, who, ClientIP(r))
+	if err != nil {
+		writeAPIError(w, r, code, err.Error())
+		return
+	}
+	guarded := guardUpdate(exe, panelVersion, tag)
+	detail := "this server is now a node core: its web panel is gone, the central manages it"
+	if req.Kind == "panel" {
+		detail = "the web panel is installed on this server; `hashem` on it shows the address and sets the password"
+	}
+	writeJSON(w, map[string]any{"status": "ok", "detail": detail, "kind": req.Kind, "guarded": guarded})
 	go func() {
 		time.Sleep(1000 * time.Millisecond)
 		restartSelf()
@@ -144,13 +257,9 @@ func handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 // panelAsset maps runtime arch to the release asset name.
 func panelAsset() (arch, asset string, err error) {
-	switch runtime.GOARCH {
-	case "amd64":
-		return "amd64", "gre-panel-linux-amd64", nil
-	case "arm64":
-		return "arm64", "gre-panel-linux-arm64", nil
-	}
-	return "", "", fmt.Errorf("unsupported arch for update: %s", runtime.GOARCH)
+	// a core updates to a core: binName is "hashem-node" on that build
+	asset, err = assetFor(binName())
+	return runtime.GOARCH, asset, err
 }
 
 // isOfficialGitHubURL restricts downloads to official GitHub repositories only (CWE-494)
@@ -201,9 +310,9 @@ func verifyAssetChecksum(tmpPath, tag, asset string) error {
 // and a manifest from the same mirror could simply match a forged binary.
 // If GitHub is unreachable the update fails closed (see verifyAssetChecksum).
 func fetchChecksumManifest(tag string) (map[string]string, error) {
-	base := "https://github.com/pdnczone/hashem-panel/releases/download/" + tag + "/"
+	base := "https://github.com/roboapi2/didi-tunnel/releases/download/" + tag + "/"
 	if tag == "latest" || tag == "" {
-		base = "https://github.com/pdnczone/hashem-panel/releases/latest/download/"
+		base = "https://github.com/roboapi2/didi-tunnel/releases/latest/download/"
 	}
 	var candidates []string
 	for _, name := range []string{"checksums.txt", "SHA256SUMS"} {
@@ -410,7 +519,7 @@ func syncPanelScriptFrom(tag string) {
 	_ = os.Symlink("/usr/local/bin/hashem.sh", "/usr/local/bin/gre.sh")
 }
 
-const scriptURL = "https://raw.githubusercontent.com/pdnczone/hashem-panel/main/hashem.sh"
+const scriptURL = "https://raw.githubusercontent.com/roboapi2/didi-tunnel/main/hashem.sh"
 
 // greScriptURL stays as an alias: releases before the rename shipped gre.sh,
 // and external tools may import the name.
