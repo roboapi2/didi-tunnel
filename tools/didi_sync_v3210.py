@@ -125,7 +125,7 @@ write(p,s)
 # Rebrand repository endpoints, including remote node update assets and the Go
 # module. Preserve origin notices, licenses, and third-party dependency URLs.
 for p in git("ls-files","-z").decode().split("\0"):
-    if not p or p in ("NOTICE-ORIGIN.md","LICENSE") or not pathlib.Path(p).is_file():
+    if not p or p in ("NOTICE-ORIGIN.md","LICENSE","tools/didi_sync_v3210.py",".github/workflows/didi-sync-v3210.yml") or not pathlib.Path(p).is_file():
         continue
     if not (p.endswith((".go",".sh",".md",".yml",".yaml",".js",".html",".mod",".py"))):
         continue
