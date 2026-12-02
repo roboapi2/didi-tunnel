@@ -293,7 +293,7 @@ func TestSpoofGetRequiresNothingButPostIsPro(t *testing.T) {
 	}
 }
 
-func TestSpoofPostGatedWithoutPro(t *testing.T) {
+func TestSpoofPostCommunity(t *testing.T) {
 	// No license at all: POST actions must be refused with E-LIC-01.
 	setTestLicense(t, nil)
 	od, owg, ou := spoofDir, wgConfDir, engineUnitDir
@@ -301,8 +301,8 @@ func TestSpoofPostGatedWithoutPro(t *testing.T) {
 	t.Cleanup(func() { spoofDir, wgConfDir, engineUnitDir = od, owg, ou })
 	rr := httptest.NewRecorder()
 	handleSpoofPost(rr, httptest.NewRequest("POST", "/api/spoof", strings.NewReader(`{"action":"save"}`)))
-	if apiCode(t, rr) != "E-LIC-01" {
-		t.Fatalf("want E-LIC-01, got %q (%s)", apiCode(t, rr), rr.Body.String())
+	if apiCode(t, rr) == "E-LIC-01" {
+		t.Fatalf("unexpected entitlement rejection, got %q (%s)", apiCode(t, rr), rr.Body.String())
 	}
 }
 

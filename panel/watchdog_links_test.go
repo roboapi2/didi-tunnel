@@ -132,17 +132,22 @@ func TestWatchdogAlertOnlyAndNeverUpTunnels(t *testing.T) {
 
 // Without the license or with the watchdog off the panel does nothing, and
 // hashem.sh keeps checking (no heartbeat file).
-func TestWatchdogOffOrUnlicensed(t *testing.T) {
+func TestWatchdogOffCommunity(t *testing.T) {
 	apLicense(t, false)
 	h := newWDHarness(t, true)
+	c := loadWatchdogConfig()
+	c.Enabled = false
+	if err := saveWatchdogConfig(c); err != nil {
+		t.Fatal(err)
+	}
 	h.tick(wdPeer(2, "de", "198.51.100.2", stateHealthy))
 	h.clock = h.clock.Add(5 * time.Minute)
 	h.tick(wdPeer(2, "de", "198.51.100.2", stateDown))
 	if len(h.sent) != 0 || len(h.restarts) != 0 {
-		t.Fatalf("unlicensed: sent %v restarted %v", h.sent, h.restarts)
+		t.Fatalf("disabled: sent %v restarted %v", h.sent, h.restarts)
 	}
 	if _, err := os.Stat(wdPanelPath()); !os.IsNotExist(err) {
-		t.Fatalf("no heartbeat without the license: %v", err)
+		t.Fatalf("no heartbeat when disabled: %v", err)
 	}
 }
 

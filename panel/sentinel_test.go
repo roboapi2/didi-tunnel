@@ -25,11 +25,8 @@ func TestSentinelEligibility_LicenseGating(t *testing.T) {
 	activeLicenseMu.Unlock()
 
 	ok, reason := CheckSentinelEligibility("iran (server)", "IR")
-	if ok {
-		t.Errorf("expected eligibility failure without 'sentinel' feature, got ok=true")
-	}
-	if !strings.Contains(reason, "license") && !strings.Contains(reason, "License") {
-		t.Errorf("expected license-related failure reason, got: %s", reason)
+	if !ok || reason != "" {
+		t.Errorf("Community should be eligible: %v %s", ok, reason)
 	}
 
 	// 2. With sentinel feature
@@ -126,16 +123,18 @@ func TestSentinel_ConcurrentInstallRejected(t *testing.T) {
 	}
 }
 
-func TestSentinel_UnlicensedInstallIs403(t *testing.T) {
+func TestSentinelCommunityInstallConflict(t *testing.T) {
 	activeLicenseMu.Lock()
 	activeLicense = nil
 	licenseCheckedAt = time.Now()
 	activeLicenseMu.Unlock()
 
+	sentinelInstallMu.Lock()
+	defer sentinelInstallMu.Unlock()
 	rr := httptest.NewRecorder()
 	handleSentinelPost(rr, httptest.NewRequest("POST", "/api/sentinel", strings.NewReader(`{"action":"install"}`)))
-	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "E-SENTINEL-01") {
-		t.Fatalf("expected 403 E-SENTINEL-01, got %d %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "E-SENTINEL-05") {
+		t.Fatalf("expected 409 E-SENTINEL-05, got %d %s", rr.Code, rr.Body.String())
 	}
 }
 

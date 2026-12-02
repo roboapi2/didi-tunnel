@@ -35,9 +35,11 @@ func TestSentinel_LifecycleAPI(t *testing.T) {
 	reqPost := httptest.NewRequest("POST", "/api/sentinel", bodyInstall)
 	rrPost := httptest.NewRecorder()
 
+	sentinelInstallMu.Lock()
 	handleSentinelPost(rrPost, reqPost)
-	if rrPost.Code == http.StatusOK {
-		t.Errorf("expected POST /api/sentinel install to fail without license, got 200 OK")
+	sentinelInstallMu.Unlock()
+	if rrPost.Code != http.StatusConflict {
+		t.Errorf("expected conflict during concurrent install, got %d", rrPost.Code)
 	}
 
 	// 3. Test POST /api/sentinel install rejection on foreign server

@@ -59,12 +59,8 @@ func TestProFeaturesForExistingKeys(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			setTestLicense(t, c.lic)
 			for _, f := range proFeatures {
-				want := false
-				for _, a := range c.allow {
-					want = want || a == f
-				}
-				if got := hasPro(f); got != want {
-					t.Errorf("%s: hasPro=%v, want %v", f, got, want)
+				if got := hasPro(f); !got {
+					t.Errorf("%s: hasPro=%v, want %v", f, got, true)
 				}
 			}
 		})
@@ -176,15 +172,15 @@ func TestProGatesAPIs(t *testing.T) {
 			return rr
 		}},
 	}
-	t.Run("locked without a license", func(t *testing.T) {
+	t.Run("available without a license", func(t *testing.T) {
 		setTestLicense(t, nil)
 		for _, c := range calls {
-			if rr := c.run(); rr.Code != 403 || apiCode(t, rr) != "E-LIC-01" {
+			if rr := c.run(); apiCode(t, rr) == "E-LIC-01" {
 				t.Errorf("%s: %d %s", c.name, rr.Code, rr.Body.String())
 			}
 		}
-		if !backhaulLocked("backhaul") || !backhaulLocked("gre-backhaul") || backhaulLocked("frp") {
-			t.Error("engine switch to Backhaul is not locked")
+		if backhaulLocked("backhaul") || backhaulLocked("gre-backhaul") || backhaulLocked("frp") {
+			t.Error("Community engine switch is locked")
 		}
 		// GRE + FRP setup stays free: it fails on the bad IP, not on the license
 		rr := httptest.NewRecorder()

@@ -280,7 +280,7 @@ func TestTGBotPairing(t *testing.T) {
 	apLicense(t, false)
 	rr = httptest.NewRecorder()
 	handleTGBotPost(rr, httptest.NewRequest("POST", "/api/telegram-bot", strings.NewReader(`{"action":"pair"}`)))
-	if rr.Code < 400 || !strings.Contains(rr.Body.String(), "E-LIC-01") {
+	if rr.Code != http.StatusOK {
 		t.Fatalf("pairing without the license: %d %s", rr.Code, rr.Body.String())
 	}
 }
@@ -380,13 +380,6 @@ func TestTGBotBypassIsInProcessOnly(t *testing.T) {
 
 func TestTGBotLicenseAndOff(t *testing.T) {
 	f := newTGHarness(t, false)
-	if d := tgTick(t); d != 30*time.Second || len(f.calls) != 0 {
-		t.Fatalf("unlicensed: wait %v, calls %v", d, f.calls)
-	}
-	if tgBotView()["state"] != "locked" {
-		t.Fatalf("state %v", tgBotView()["state"])
-	}
-	apLicense(t, true)
 	_, _ = updateTGBotConfig(func(c *tgBotConfig) error { c.Enabled = false; return nil })
 	if d := tgTick(t); d != 10*time.Second || len(f.calls) != 0 {
 		t.Fatalf("off: wait %v, calls %v", d, f.calls)
@@ -395,7 +388,7 @@ func TestTGBotLicenseAndOff(t *testing.T) {
 	apLicense(t, false)
 	rr := httptest.NewRecorder()
 	handleTGBotPost(rr, httptest.NewRequest("POST", "/api/telegram-bot", strings.NewReader(`{"enabled":true}`)))
-	if !strings.Contains(rr.Body.String(), "E-LIC-01") {
+	if rr.Code != http.StatusOK {
 		t.Fatalf("enable without the license: %s", rr.Body.String())
 	}
 }

@@ -436,7 +436,7 @@ func TestLimitsFirstTickDoesNotRecount(t *testing.T) {
 	}
 }
 
-// Without a license limits stay enforced and can be removed, not set.
+// Community supports setting and removing limits without activation.
 func TestLimitsRemoveWithoutLicense(t *testing.T) {
 	setTestLicense(t, nil)
 	const ip = "203.0.113.7"
@@ -445,7 +445,7 @@ func TestLimitsRemoveWithoutLicense(t *testing.T) {
 	limitsLoadLocked()
 	limits.rules[ip] = &limitRule{IP: ip, RateMbit: 10, Reset: "never"}
 	limits.Unlock()
-	if code, _ := limitsPost(t, `{"action":"set","ip":"`+ip+`","rate_mbit":50,"reset":"never"}`); code != 403 {
+	if code, _ := limitsPost(t, `{"action":"set","ip":"`+ip+`","rate_mbit":50,"reset":"never"}`); code != 200 {
 		t.Fatalf("set without a license: %d", code)
 	}
 	if code, m := limitsPost(t, `{"action":"remove","ip":"`+ip+`"}`); code != 200 {

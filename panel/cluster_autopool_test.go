@@ -38,15 +38,15 @@ func TestAutoPoolForClash(t *testing.T) {
 	}
 }
 
-func TestAutoPoolNeedsTheClusterLicense(t *testing.T) {
+func TestAutoPoolCommunity(t *testing.T) {
 	f := newClusterFixture(t, false)
 	f.peer(1, 7001, "198.51.100.1", 443)
 	made, err := autoPoolForClash([]int{443})
-	if err != nil || len(made) != 0 {
-		t.Fatalf("an unlicensed hub made %v (%v)", made, err)
+	if err != nil || len(made) != 1 {
+		t.Fatalf("Community hub should make a pool: %v (%v)", made, err)
 	}
-	if len(loadClusterConfig().Pools) != 0 {
-		t.Fatal("a pool was saved without the license")
+	if len(loadClusterConfig().Pools) != 1 {
+		t.Fatal("Community pool was not saved")
 	}
 }
 

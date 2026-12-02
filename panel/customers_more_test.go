@@ -241,7 +241,7 @@ func TestCustomersTemplatesAndBulk(t *testing.T) {
 	}
 }
 
-func TestCustomersNewActionsNeedPro(t *testing.T) {
+func TestCustomersNewActionsCommunity(t *testing.T) {
 	newCustLab(t)
 	setTestLicense(t, nil)
 	for _, s := range []string{
@@ -249,7 +249,7 @@ func TestCustomersNewActionsNeedPro(t *testing.T) {
 		`{"action":"template-remove","template_id":1}`,
 		`{"action":"bulk-renew","ids":[1],"days":10}`,
 	} {
-		if code, m := custPost(t, s); code != 403 || m["error_code"] != "E-LIC-01" {
+		if code, m := custPost(t, s); m["error_code"] == "E-LIC-01" {
 			t.Errorf("%s without a license: %d %v", s, code, m)
 		}
 	}

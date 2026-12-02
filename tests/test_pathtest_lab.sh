@@ -28,7 +28,6 @@ BIN=${BACKHAUL_BIN:-/tmp/backhaul-rel/backhaul}
 FRP_DIR=${FRP_DIR:-/tmp/frp-rel}
 [[ -n $PANEL && -x $PANEL ]] || { echo "SKIP test_pathtest_lab (PANEL_BIN not set)"; exit 0; }
 LIC=${PT_LICENSE:-}
-[[ -n $LIC && -f $LIC ]] || { echo "SKIP test_pathtest_lab (PT_LICENSE not set)"; exit 0; }
 [[ -x $BIN && -x $FRP_DIR/frps && -x $FRP_DIR/frpc ]] || { echo "SKIP test_pathtest_lab (cores missing)"; exit 0; }
 for c in ip iptables ping python3 timeout; do
     command -v "$c" >/dev/null 2>&1 || { echo "SKIP test_pathtest_lab ($c missing)"; exit 0; }
@@ -46,7 +45,7 @@ cleanup() {
     ip netns pids "$SPOKE" 2>/dev/null | xargs -r kill -9 2>/dev/null
     ip netns del "$HUB" 2>/dev/null; ip netns del "$SPOKE" 2>/dev/null
     # the panel copies a valid key to /etc/hashem; take the lab's key back out
-    cmp -s /etc/hashem/license.key "$LIC" 2>/dev/null && rm -f /etc/hashem/license.key
+    [[ -n $LIC && -f $LIC ]] && cmp -s /etc/hashem/license.key "$LIC" 2>/dev/null && rm -f /etc/hashem/license.key
     rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -98,13 +97,8 @@ run_test() {
 status_of() { python3 -c 'import json,sys; d={c["id"]:c for c in json.load(open(sys.argv[1]))}; print(d.get(sys.argv[2],{}).get("status","missing"))' "$1" "$2" 2>/dev/null || echo none; }
 has_num()   { python3 -c 'import json,sys; d={c["id"]:c for c in json.load(open(sys.argv[1]))}; print("yes" if d.get(sys.argv[2],{}).get(sys.argv[3],0)>0 else "no")' "$1" "$2" "$3" 2>/dev/null || echo none; }
 
-# ---- 0. no license: the command refuses, before it opens anything ----
-mkdir -p "$TMP/cfg-none" "$TMP/cfg-hub" "$TMP/cfg-spoke"
-$H env GRE_PANEL_DIR="$TMP/cfg-none" "$PANEL" pathtest serve -ip 192.0.2.1 -minutes 1 > "$TMP/nolic.out" 2>&1; rc=$?
-check "no license: serve refuses" 1 "$rc"
-check "no license: says it is Hashem Pro" yes "$(grep -q 'Hashem Pro feature' "$TMP/nolic.out" && echo yes)"
-check "no license: nothing listening" "" "$($H ss -Htln 'sport = :41000' 2>/dev/null)"
-cp "$LIC" "$TMP/cfg-hub/license.key"; cp "$LIC" "$TMP/cfg-spoke/license.key"
+# ---- 0. Community: exercise the full lab without any license ----
+mkdir -p "$TMP/cfg-hub" "$TMP/cfg-spoke"
 
 ALL="tcp udp gre 6to4 tcp6 4in6 ssh frp-tcp frp-websocket frp-wss frp-kcp frp-quic bh-tcp bh-tcpmux bh-ws bh-wss bh-wsmux bh-wssmux bh-udp"
 

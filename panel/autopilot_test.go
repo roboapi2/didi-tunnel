@@ -404,7 +404,7 @@ func TestAutopilotLeavesTheTunnelAlone(t *testing.T) {
 	}
 }
 
-func TestAutopilotNeedsTheLicenseTheIranSideAndATunnelSeenUp(t *testing.T) {
+func TestAutopilotCommunityIranSideAndATunnelSeenUp(t *testing.T) {
 	apLicense(t, false)
 	h := newAPHarness(t)
 	run := func() {
@@ -413,11 +413,6 @@ func TestAutopilotNeedsTheLicenseTheIranSideAndATunnelSeenUp(t *testing.T) {
 		h.clock = h.clock.Add(6 * time.Minute)
 		h.tick(stateDown)
 	}
-	run()
-	if len(h.swaps) != 0 || h.tests != 0 {
-		t.Fatalf("without a license Autopilot does nothing: swaps=%v tests=%d", h.swaps, h.tests)
-	}
-	apLicense(t, true)
 	// a foreign server never runs it
 	autopilotOnSnapshot(&HubSnapshot{Local: tunnelStatus{Role: "foreign"}, Main: &peerLive{FrpUp: true, HealthState: stateDown}})
 	ap.mu.Lock()
@@ -448,11 +443,11 @@ func TestAutopilotAPI(t *testing.T) {
 		handleAutopilotPost(w, httptest.NewRequest("POST", "/api/autopilot", strings.NewReader(body)))
 		return w
 	}
-	if w := post(`{"enabled": true}`); w.Code == http.StatusOK || !strings.Contains(w.Body.String(), "E-LIC-01") {
+	if w := post(`{"enabled": true}`); w.Code != http.StatusOK {
 		t.Fatalf("turning Autopilot on needs the license: %d %s", w.Code, w.Body.String())
 	}
-	if loadAutopilotConfig().Enabled {
-		t.Fatal("a refused request must not be saved")
+	if !loadAutopilotConfig().Enabled {
+		t.Fatal("Community enable request must be saved")
 	}
 	apLicense(t, true)
 	if w := post(`{"enabled": true, "down_minutes": 1}`); w.Code == http.StatusOK {
@@ -510,7 +505,7 @@ func TestAutopilotPathTestJoinOnTheForeignServer(t *testing.T) {
 		return w
 	}
 	apLicense(t, false)
-	if w := post(`{"action":"join","code":"HPT1-x"}`); !strings.Contains(w.Body.String(), "E-LIC-01") {
+	if w := post(`{"action":"join","code":"HPT1-x"}`); !strings.Contains(w.Body.String(), "E-PATHTEST-01") {
 		t.Errorf("joining a path test is Pro on the foreign server too: %d %s", w.Code, w.Body.String())
 	}
 	if w := post(`{"action":"stop"}`); w.Code != http.StatusOK {

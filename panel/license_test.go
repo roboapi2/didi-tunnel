@@ -384,7 +384,7 @@ func TestLicenseDeactivatePersists(t *testing.T) {
 	activeLicenseMu.Lock()
 	licenseCheckedAt = time.Time{}
 	activeLicenseMu.Unlock()
-	if HasFeature("cluster") {
-		t.Fatal("license re-activated from disk after deactivation")
+	if !HasFeature("cluster") {
+		t.Fatal("Community access was lost after deactivation")
 	}
 }

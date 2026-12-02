@@ -20,5 +20,5 @@ ui_status_refresh
 took=$(( $(date +%s) - start ))
 fail=0
 (( took < 45 )) || { echo "FAIL header took ${took}s"; fail=1; }
-[[ "$UI_LIC" == "Free" ]] || { echo "FAIL a hung license check must read as Free"; fail=1; }
+[[ "$UI_LIC" == "Community" ]] || { echo "FAIL a hung panel must preserve Community edition"; fail=1; }
 (( fail )) && exit 1; echo "PASS test_menu_no_hang (${took}s)"

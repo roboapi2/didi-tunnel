@@ -25,7 +25,6 @@ func TestIndexPollingPolicy(t *testing.T) {
 		"if (document.hidden) return;":                 2, // never poll a hidden tab
 		"if (running) { schedule(); return; }":         1, // no overlapping requests
 		"visibilitychange":                             2, // resume on return
-		"if (document.hidden) return; // C2.7":         1, // support popup guard
 		"function renderRevPath(entries)":              1, // reverse-path cards
 		"function revFix(peerId, apply)":               1, // dry-run / apply buttons
 		"docRevPathBox":                                2, // card container (markup + render)

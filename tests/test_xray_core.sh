@@ -84,8 +84,8 @@ chmod +x "$T/gre-panel"
 export PANEL_BIN="$T/gre-panel"
 : > "$T/unlocked"
 install_xray_core() { echo INSTALLED; }
-check "no license: hashem xray install refused" "" "$(cli_xray install 2>/dev/null | grep INSTALLED)"
-check "no license: refusal names the feature" yes "$(cli_xray install | grep -q 'Xray Tunnel is a Hashem Pro feature' && echo yes)"
+check "Community: hashem xray install runs" INSTALLED "$(cli_xray install 2>/dev/null | grep INSTALLED)"
+check "Community: install succeeds" 0 "$(cli_xray install >/dev/null; echo $?)"
 : > "$T/systemctl.log"
 cli_xray restart >/dev/null
 check "no license: restart still runs; a link stopped in the panel stays stopped" 1 "$(grep -cx 'restart hashem-xray-1.service' "$T/systemctl.log")"

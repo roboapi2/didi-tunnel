@@ -203,7 +203,7 @@ func TestPeerJoinHubAlreadyServed(t *testing.T) {
 	}
 }
 
-func TestPeerJoinHubNeedsTheClusterLicense(t *testing.T) {
+func TestPeerJoinHubCommunityReportsHostError(t *testing.T) {
 	newClusterFixture(t, false)
 	joinedMu.Lock()
 	joinedAt = time.Time{}
@@ -212,8 +212,8 @@ func TestPeerJoinHubNeedsTheClusterLicense(t *testing.T) {
 	rec := httptest.NewRecorder()
 	body, _ := json.Marshal(map[string]string{"bundle": hub})
 	handlePeerJoinHub(rec, httptest.NewRequest(http.MethodPost, "/_hp/api/peer/join-hub", bytes.NewReader(body)))
-	if rec.Code == 200 || !strings.Contains(rec.Body.String(), "E-LIC-01") {
-		t.Fatalf("an unlicensed foreign server joined: %d %s", rec.Code, rec.Body.String())
+	if rec.Code == 200 || !strings.Contains(rec.Body.String(), "E-CLUSTER-11") {
+		t.Fatalf("failed host command was not reported: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

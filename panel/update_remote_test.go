@@ -212,7 +212,7 @@ func TestRemoteUpdateAll(t *testing.T) {
 
 // Without the cluster license the hubs are left out of "Update All"; asking
 // for one by name is refused like the rest of the cluster.
-func TestRemoteUpdateHubsNeedTheCluster(t *testing.T) {
+func TestRemoteUpdateHubsCommunity(t *testing.T) {
 	newClusterFixture(t, false)
 	withVersion(t, "v3.6.0")
 	syncHub(t, "203.0.113.9")
@@ -223,19 +223,12 @@ func TestRemoteUpdateHubsNeedTheCluster(t *testing.T) {
 	f := fakeRemote(t)
 	rec := httptest.NewRecorder()
 	handleRemoteUpdatePost(rec, httptest.NewRequest(http.MethodPost, "/api/update/remote", strings.NewReader(`{"keys":["hub:hub-a"]}`)))
-	if rec.Code != http.StatusForbidden {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("hub without the license: %d %s", rec.Code, rec.Body.String())
 	}
-	rec = httptest.NewRecorder()
-	handleRemoteUpdatePost(rec, httptest.NewRequest(http.MethodPost, "/api/update/remote", strings.NewReader(`{"all":true}`)))
-	if rec.Code != 200 {
-		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
 	waitRemoteJob(t)
-	for _, c := range f.calls {
-		if strings.HasPrefix(c, "hub:") {
-			t.Fatalf("a hub was updated without the license: %v", f.calls)
-		}
+	if !strings.Contains(strings.Join(f.calls, ","), "hub:") {
+		t.Fatalf("Community hub was not updated: %v", f.calls)
 	}
 }
 

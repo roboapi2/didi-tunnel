@@ -280,10 +280,10 @@ func custGet(t *testing.T, id int) customer {
 const custCreateBody = `{"action":"create","name":"Ali","days":30,"quota_gb":10,"rate_mbit":20,
  "links":[{"name":"de-1","ports":"443, 2083","udp":true},{"name":"nl-1","transport":"kcp","ctrl_port":30001,"ports":"8443"}]}`
 
-func TestCustomersCreateNeedsPro(t *testing.T) {
+func TestCustomersCreateCommunity(t *testing.T) {
 	newCustLab(t)
 	setTestLicense(t, nil)
-	if code, m := custPost(t, custCreateBody); code != 403 || m["error_code"] != "E-LIC-01" {
+	if code, m := custPost(t, custCreateBody); code != 200 {
 		t.Fatalf("create without a license: %d %v", code, m)
 	}
 }
@@ -390,11 +390,7 @@ func TestCustomersLifecycle(t *testing.T) {
 	if strings.Contains(l.log(), "tc filter add") {
 		t.Errorf("a cut customer keeps a speed cap:\n%s", l.log())
 	}
-	// resume needs Pro
-	if code, _ := custPost(t, `{"action":"resume","id":1}`); code != 403 {
-		t.Errorf("resume without a license: %d", code)
-	}
-	withPro(t)
+	// resume works without activation in Community.
 	l.reset()
 	if code, m := custPost(t, `{"action":"resume","id":1}`); code != 200 {
 		t.Fatalf("resume: %d %v", code, m)

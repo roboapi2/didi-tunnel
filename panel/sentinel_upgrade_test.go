@@ -46,12 +46,7 @@ func TestSentinelUpgradeIfStale(t *testing.T) {
 
 	_ = os.MkdirAll(filepath.Dir(sentinelUnitPath), 0755)
 	_ = os.WriteFile(sentinelUnitPath, []byte("[Service]\n"), 0644)
-	setLic()
-	if upgradeSentinelIfStale() || len(runs) != 0 {
-		t.Fatal("upgraded without a Sentinel license")
-	}
-
-	setLic("sentinel")
+	setLic() // Community needs no activation
 	if !upgradeSentinelIfStale() || len(runs) != 1 {
 		t.Fatalf("stale Sentinel not upgraded (runs %v)", runs)
 	}

@@ -165,8 +165,8 @@ func TestTelegramAlertReceivers(t *testing.T) {
 	}
 	_, _ = updateTGBotConfig(func(c *tgBotConfig) error { c.Enabled = true; return nil })
 	apLicense(t, false)
-	if got := strings.Join(tgReceivers(loadWatchdogConfig()), ","); got != "-100200" {
-		t.Fatalf("without a license: %s", got)
+	if got := strings.Join(tgReceivers(loadWatchdogConfig()), ","); got != "-100200,42" {
+		t.Fatalf("Community receivers: %s", got)
 	}
 }
 
@@ -253,7 +253,7 @@ func TestTelegramBotSettings(t *testing.T) {
 		}
 	}
 	apLicense(t, false)
-	if rr := post(`{"action":"save","chat_id":"5"}`); rr.Code == 200 || loadWatchdogConfig().TGChatID != "" {
+	if rr := post(`{"action":"save","chat_id":"5"}`); rr.Code != 200 || loadWatchdogConfig().TGChatID != "5" {
 		t.Fatalf("without a license: %d", rr.Code)
 	}
 	if rr := post(`{"action":"save","enabled":false,"lang":"fa"}`); rr.Code != 200 {

@@ -683,17 +683,17 @@ func TestClusterPoolAPI(t *testing.T) {
 	}
 }
 
-func TestClusterNeedsLicense(t *testing.T) {
+func TestClusterCommunityStatus(t *testing.T) {
 	newClusterFixture(t, false)
 	for _, h := range []http.HandlerFunc{handleClusterPool, handleClusterPoolDelete, handleClusterMember, handleClusterSettings,
 		handleClusterJoinCode, handleClusterHubAdd, handleClusterHubDelete, handleClusterDNS, handleClusterJoinHub, handleClusterLeaveHub} {
-		if rr := postJSON(h, `{}`); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "E-LIC-01") {
-			t.Errorf("unlicensed change allowed: %d %s", rr.Code, rr.Body)
+		if rr := postJSON(h, `{}`); strings.Contains(rr.Body.String(), "E-LIC-01") {
+			t.Errorf("Community API unexpectedly locked: %d %s", rr.Code, rr.Body)
 		}
 	}
 	rr := httptest.NewRecorder()
 	handleClusterStatus(rr, httptest.NewRequest("GET", "/x", nil))
-	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"licensed":false`) {
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"licensed":true`) {
 		t.Fatalf("status: %d %s", rr.Code, rr.Body)
 	}
 }
