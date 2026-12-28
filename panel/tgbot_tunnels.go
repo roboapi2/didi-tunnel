@@ -322,6 +322,9 @@ func tgNodes(c tgBotConfig) tgScreen {
 			}
 		}
 		fmt.Fprintf(&b, "%s %s", icon, n.Name)
+		if n.Health == "online" && n.Online && !n.Held && n.Error == "" {
+			fmt.Fprintf(&b, " (%s)", tgT(c, "آنلاین، بدون تونل", "Online, no tunnels"))
+		}
 		if n.Public != "" {
 			fmt.Fprintf(&b, " (%s)", n.Public)
 		}

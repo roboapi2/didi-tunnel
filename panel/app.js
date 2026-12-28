@@ -178,6 +178,9 @@ function modalShow(ov, onClose) {
   if (!ov) return;
   if (!ov._release) ov._release = trapModal(ov, onClose);
   ov.hidden = false;
+  // the keyboard starts inside the dialog; the caller may pick a field after this
+  const d = ov.querySelector('[role="dialog"]') || ov;
+  if (!ov.contains(document.activeElement)) { d.tabIndex = -1; d.focus({ preventScroll: true }); }
 }
 function modalHide(ov) {
   if (!ov) return;
@@ -3404,6 +3407,20 @@ function navSpark(hist) {
   const top = Math.max(...r, 1);
   return r.length > 3 ? `<span class="nl-spark">${r.map(v => `<i style="--v:${Math.max(8, v / top * 100).toFixed(0)}%"></i>`).join('')}</span>` : '';
 }
+const navDots = kinds => `<span class="nl-dots">${kinds.slice(0, 6).map(k => `<i class="s-${k}"></i>`).join('')}</span>`;
+const navLines = l => `<span class="nl-lines">${l.slice(0, 4).map(x => `<i class="s-${x.state}${x.state !== 'down' && x.rate && x.rate.dn + x.rate.up > 1024 ? ' run' : ''}"></i>`).join('')}</span>`;
+const navSwitch = on => `<span class="nl-sw${on ? ' on' : ''}"></span>`;
+// Read-only display adapter: normalize the existing snapshot to the original visual vocabulary.
+function didiTunnelMarks(links) {
+  const num = n => Number.isFinite(Number(n)) ? Math.max(0, Number(n)) : 0;
+  return links.length ? navLines(links.map(l => ({
+    state: ['ok','warn','down'].includes(l.state) ? l.state : 'warn',
+    rate: {dn: num(l.rate && l.rate.dn), up: num(l.rate && l.rate.up)}
+  }))) : '';
+}
+function didiFleetMarks(servers) {
+  return servers.length ? navDots(servers.map(s => !s.online ? 'down' : s.held || s.error || s.health === 'degraded' ? 'warn' : s.health === 'down' ? 'down' : 'ok')) : '';
+}
 function didiNavValue(tab, value, state, visual) {
   document.querySelectorAll('#sideNav [data-tab="' + tab + '"], #drawerNav [data-tab="' + tab + '"]').forEach(button => {
     let meta = button.querySelector('.didi-nav-meta');
@@ -3429,7 +3446,7 @@ function didiUpdateView(d, links, down, up) {
   _didiLinks = links; _didiStale = false;
   didiRenderInventory();
   const sum = didiSummary(links);
-  didiNavValue('tunnel', sum.ok + '/' + sum.total, sum.total && sum.ok === sum.total ? 'ok' : sum.warn || sum.ok ? 'warn' : sum.total ? 'down' : '');
+  didiNavValue('tunnel', sum.ok + '/' + sum.total, sum.total && sum.ok === sum.total ? 'ok' : sum.warn || sum.ok ? 'warn' : sum.total ? 'down' : '', didiTunnelMarks(links));
   const history = Array.isArray(d.history) ? d.history.filter(x => x && Number.isFinite(Number(x.t)) && Number.isFinite(Number(x.total))) : [];
   didiNavValue('dashboard', '\u2193 ' + didiRateValue(down), '', navSpark(history));
   const cpu = (d.system || {}).cpu_pct;
@@ -7357,7 +7374,7 @@ async function loadWatchdog() {
   try {
     const s = await api('/api/watchdog');
     wdState = s;
-    didiNavValue('watchdog', tr('', s.enabled ? 'On' : 'Off'), s.enabled && s.status === 'up' ? 'ok' : '');
+    didiNavValue('watchdog', tr('', s.enabled ? 'On' : 'Off'), s.enabled && s.status === 'up' ? 'ok' : '', navSwitch(Boolean(s.enabled)));
 
     // Status hero card: one state (off / ok / bad) colours the shield, the
     // headline and the edge; the toggle and the numbers sit under it.
@@ -13950,7 +13967,7 @@ async function nodeFleetLoad() {
 function nodeFleetRender() {
   const body = $('nodeFleetBody'), f = _nodeFleet;
   if (!body || !f) return;
-  didiNavValue('nodes', String(f.online || 0) + '/' + String((f.servers || []).length), f.online === (f.servers || []).length && f.online ? 'ok' : '');
+  didiNavValue('nodes', String(f.online || 0) + '/' + String((f.servers || []).length), f.online === (f.servers || []).length && f.online ? 'ok' : '', didiFleetMarks(f.servers || []));
   const t = f.totals || {};
   const pct = v => (typeof v === 'number' && v >= 0) ? v.toFixed(0) + '%' : '—';
   const sum = `<div class="cs-sum">${[
@@ -13960,7 +13977,7 @@ function nodeFleetRender() {
   ].map(([v, k]) => `<div><b class="lm-num">${esc(v)}</b><span>${esc(k)}</span></div>`).join('')}</div>`;
   const rows = (f.servers || []).map(s => {
     const st = !s.online ? ['err', tr('', 'Offline')] : s.held ? ['warn', tr('', 'not approved')] : s.error ? ['err', tr('', 'Not read')]
-      : !s.role ? ['info', tr('', 'Not set up')] : s.health === 'healthy' ? ['ok', tr('', 'Healthy')] : s.health === 'degraded' ? ['warn', tr('', 'Degraded')] : s.health === 'down' ? ['err', tr('', 'Down')] : ['info', s.role ? String(s.health || '—') : tr('', 'Not set up')];
+      : s.health === 'online' ? ['ok', tr('', 'Online')] : !s.role ? ['info', tr('', 'Not set up')] : s.health === 'healthy' ? ['ok', tr('', 'Healthy')] : s.health === 'degraded' ? ['warn', tr('', 'Degraded')] : s.health === 'down' ? ['err', tr('', 'Down')] : ['info', s.role ? String(s.health || '—') : tr('', 'Not set up')];
     const tr0 = s.traffic || {};
     return `<div class="lm-row${s.online ? '' : ' cut'}"><div class="lm-head"><div class="lm-name"><b>${esc(s.id === 0 ? ntName(0) : s.name)}</b>
       <small class="lm-num">${esc([s.public || '', s.role || '', s.version ? displayVer(s.version) : ''].filter(Boolean).join(' · '))}</small></div>

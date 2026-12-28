@@ -3903,5 +3903,8 @@ window.FA_TEXT = {
   "Known endpoints": "مقصدهای شناخته‌شده",
   "Unknown endpoint": "مقصد نامشخص",
   "Exit fullscreen": "خروج از تمام‌صفحه",
-  "Endpoint topology": "نقشهٔ مقصدها"
+  "Endpoint topology": "نقشهٔ مقصدها",
+  "(pick a service)": "(یک سرویس انتخاب کنید)",
+  "Enjoying a stable tunnel?": "از تونل راضی هستید؟",
+  "To the webhook of External alerts and the Telegram bot of the Watchdog.": "به وب‌هوک هشدارهای بیرونی و ربات تلگرام نگهبان."
 };
