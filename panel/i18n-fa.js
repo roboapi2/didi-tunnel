@@ -3902,5 +3902,6 @@ window.FA_TEXT = {
   "No configured tunnels": "تونلی تنظیم نشده است",
   "Known endpoints": "مقصدهای شناخته‌شده",
   "Unknown endpoint": "مقصد نامشخص",
-  "Exit fullscreen": "خروج از تمام‌صفحه"
+  "Exit fullscreen": "خروج از تمام‌صفحه",
+  "Endpoint topology": "نقشهٔ مقصدها"
 };

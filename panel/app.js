@@ -2698,6 +2698,7 @@ async function refreshDash() {
     // Hero: overall state, the link between the two servers, latency.
     const hero = $('dashHero');
     if (hero) hero.dataset.state = state;
+    if ($('didiMapCard')) $('didiMapCard').dataset.state = state;
     set('kpiStatus', tr('', { unset: 'Not set up', ok: 'Healthy', warn: 'Degraded', err: 'Down' }[state]));
     const reasons = d.reasons || [];
     set('kpiStatusSub', state === 'unset' ? tr('', 'Run Setup to create the tunnel')
@@ -3423,6 +3424,7 @@ function didiUpdateView(d, links, down, up) {
 }
 $('didiTunnelSearch').addEventListener('input', didiRenderInventory);
 $('didiTunnelFilter').addEventListener('change', didiRenderInventory);
+$('didiOpenInventory').onclick = () => goTab('tunnel');
 // Scroll to a peer's full card (switches tab if needed).
 function gotoPeerCard(peerId) {
   goTab('tunnel');

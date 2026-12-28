@@ -1795,7 +1795,7 @@
 .didi-match { color:var(--mu); font-variant-numeric:tabular-nums; align-self:end; padding:10px 0; }
 .didi-inventory { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:10px; }
 .didi-empty { color:var(--mu); padding:16px; text-align:center; grid-column:1/-1; border:1px dashed var(--ln2); border-radius:var(--r-md); }
-.didi-link { --didi-state:var(--mu); display:grid; gap:10px; padding:14px; min-width:0; width:100%; text-align:start; border:1px solid var(--ln2); border-inline-start:3px solid var(--didi-state); border-radius:var(--r-md); background:var(--s1); color:var(--tx); cursor:pointer; font:inherit; }
+.didi-link { --didi-state:var(--mu); display:grid; justify-content:stretch; align-content:start; justify-items:stretch; gap:10px; padding:14px; min-width:0; width:100%; text-align:start; border:1px solid var(--ln2); border-inline-start:3px solid var(--didi-state); border-radius:var(--r-md); background:var(--s1); color:var(--tx); cursor:pointer; font:inherit; }
 .didi-link[data-state="ok"] { --didi-state:var(--ok); }
 .didi-link[data-state="warn"] { --didi-state:var(--wr); }
 .didi-link[data-state="down"] { --didi-state:var(--er); }
@@ -1820,13 +1820,19 @@
 .didi-map-address { font-family:var(--font-mono); color:var(--mu); font-size:var(--fs-small); overflow-wrap:anywhere; }
 .didi-map-count { font-size:var(--fs-small); color:var(--mu); }
 .didi-map-count strong { color:var(--tx); font-size:var(--fs-h3); }
-.didi-endpoints { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; max-height:60dvh; overflow:auto; padding:4px; }
+.didi-endpoints { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); align-items:start; gap:12px; max-height:60dvh; overflow:auto; padding:4px; }
 .didi-endpoint { display:grid; gap:8px; align-content:start; min-width:0; border:1px solid var(--ln2); border-radius:var(--r-lg); background:var(--s2); padding:10px; }
 .didi-endpoint header { display:flex; justify-content:space-between; align-items:center; gap:8px; color:var(--mu); font-size:var(--fs-small); flex-wrap:wrap; }
 .didi-endpoint header bdi { color:var(--tx); overflow-wrap:anywhere; font-family:var(--font-mono); font-weight:600; }
 .didi-endpoint-links { display:grid; gap:8px; }
 #dashGrid #dashHero { grid-template-columns:minmax(0,1fr) auto; gap:16px; padding:20px; }
-#dashHero #heroLink { grid-column:1/-1; grid-row:2; min-width:0; }
+#didiMapCard { --hero-c:var(--mu); min-width:0; padding:16px; }
+#didiMapCard[data-state="ok"] { --hero-c:var(--ok); }
+#didiMapCard[data-state="warn"] { --hero-c:var(--wr); }
+#didiMapCard[data-state="err"] { --hero-c:var(--er); }
+#didiMapCard #heroLink { min-width:0; }
+#didiMapCard .tc-header { flex-wrap:wrap; gap:8px; }
+#didiMapCard .didi-endpoints { max-height:44dvh; }
 #dashHero .hero-lat { grid-column:2; grid-row:1; }
 #app .sidebar-nav .nav-item { margin-block-end:3px; border-radius:var(--r-sm); }
 #app .sidebar-nav .nav-item:hover { transform:none; }
@@ -1835,6 +1841,12 @@
 #app .nav-item .didi-nav-meta[data-state="warn"] { color:var(--wr); }
 #app .nav-item .didi-nav-meta[data-state="down"] { color:var(--er); }
 html[data-sb="1"] #app .sidebar .didi-nav-meta { display:none!important; }
+#app .sidebar-nav [data-tab="dashboard"]:has(.didi-nav-meta),#app .sidebar-nav [data-tab="terminal"]:has(.didi-nav-meta),#app .drawer-nav [data-tab="dashboard"]:has(.didi-nav-meta),#app .drawer-nav [data-tab="terminal"]:has(.didi-nav-meta) { display:grid; grid-template-columns:22px minmax(0,1fr); grid-template-rows:auto auto; column-gap:12px; row-gap:2px; align-items:center; }
+#app .nav-item[data-tab="dashboard"]:has(.didi-nav-meta) > svg,#app .nav-item[data-tab="terminal"]:has(.didi-nav-meta) > svg { grid-column:1; grid-row:1/3; }
+#app .nav-item[data-tab="dashboard"] > span:first-of-type,#app .nav-item[data-tab="terminal"] > span:first-of-type { grid-column:2; grid-row:1; }
+#app .sidebar-nav .nav-item[data-tab="dashboard"] .didi-nav-meta,#app .sidebar-nav .nav-item[data-tab="terminal"] .didi-nav-meta,#app .drawer-nav .nav-item[data-tab="dashboard"] .didi-nav-meta,#app .drawer-nav .nav-item[data-tab="terminal"] .didi-nav-meta { grid-column:2; grid-row:2; max-width:100%; margin-inline-start:0; }
+html[data-sb="1"] #app .sidebar .nav-item[data-tab="dashboard"],html[data-sb="1"] #app .sidebar .nav-item[data-tab="terminal"] { display:flex; }
+
 #app .term-wrap { display:flex; flex-direction:column; }
 #app .term-wrap #termBox { flex:1; min-height:0; width:100%; height:auto; overflow:hidden; }
 #app .term-wrap.full { min-height:0; }
@@ -2075,23 +2087,6 @@ html[data-sb="1"] #app .sidebar .didi-nav-meta { display:none!important; }
                 <div class="kpi-sub" id="kpiStatusSub">—</div>
               </div>
             </div>
-            <div class="hero-link" id="heroLink">
-              <div class="hero-node">
-                <span class="hero-node-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span>
-                <span class="hero-node-name" id="heroLocalName">This server</span>
-                <span class="hero-node-ip" id="heroLocalIp" data-no-i18n>—</span>
-              </div>
-              <div class="hero-wire">
-                <span class="hero-chips" id="kpiLinks"></span>
-                <span class="hero-line" aria-hidden="true"></span>
-                <span class="hero-wire-sub" id="kpiLinksSub"></span>
-              </div>
-              <div class="hero-node">
-                <span class="hero-node-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>
-                <span class="hero-node-name" id="heroRemoteName">Other server</span>
-                <span class="hero-node-ip" id="heroRemoteIp" data-no-i18n>—</span>
-              </div>
-            </div>
             <div class="hero-lat">
               <span class="kpi-label" id="kpiPingLbl" data-i18n="kpi_latency">Latency</span>
               <div class="hero-val" id="kpiPing">—</div>
@@ -2135,6 +2130,26 @@ html[data-sb="1"] #app .sidebar .didi-nav-meta { display:none!important; }
               </div>
             </div>
             <canvas id="activityChart" height="130" class="u-w-full u-h-130 u-block"></canvas>
+          </div>
+          <div class="tunnel-card dash-span didi-map-card" id="didiMapCard" data-state="unset">
+            <div class="tc-header"><p class="tc-title">Endpoint topology</p><button type="button" class="hashem-btn hashem-btn-secondary" id="didiOpenInventory">Open Tunnel tab</button></div>
+            <div class="hero-link" id="heroLink">
+              <div class="hero-node">
+                <span class="hero-node-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span>
+                <span class="hero-node-name" id="heroLocalName">This server</span>
+                <span class="hero-node-ip" id="heroLocalIp" data-no-i18n>—</span>
+              </div>
+              <div class="hero-wire">
+                <span class="hero-chips" id="kpiLinks"></span>
+                <span class="hero-line" aria-hidden="true"></span>
+                <span class="hero-wire-sub" id="kpiLinksSub"></span>
+              </div>
+              <div class="hero-node">
+                <span class="hero-node-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>
+                <span class="hero-node-name" id="heroRemoteName">Other server</span>
+                <span class="hero-node-ip" id="heroRemoteIp" data-no-i18n>—</span>
+              </div>
+            </div>
           </div>
           <div class="tunnel-card dash-span sys-card">
             <div class="tc-header"><p class="tc-title">System</p><span class="det-checked" id="kpiUpSub">—</span></div>
