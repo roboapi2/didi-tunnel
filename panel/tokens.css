@@ -1,3 +1,4 @@
+@layer legacy {
 /* Hashem Tunnel — Design Tokens
  * Minimal, Premium, Technical, Friendly
  *
@@ -26,7 +27,7 @@ html{-webkit-text-size-adjust:100%;-moz-text-size-adjust:100%;text-size-adjust:1
 :root {
   /* Typography scale — rem-based, Apple HIG consistent hierarchy */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", "Vazirmatn", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-mono: "Hashem Fa", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --fs-h1: 1.5rem;          /* 24px */
   --lh-h1: 1.25;
@@ -460,3 +461,58 @@ body[data-t="dark"], body {
   outline: none;
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--ac);
 }
+
+/* Christmas theme of the dashboard: its colours (layout in enterprise.css) */
+html[data-xmas="1"] #tab-dashboard { --s1:#101817; --s2:#15211e; --ln:rgba(222,236,228,.09); --ln2:rgba(222,236,228,.15);
+  --xs-sky1:#0a1322; --xs-sky2:#142b3d; --xs-sky3:#2a4c58; --xs-far:#1d3a47; --xs-mid:#b9ced6; --xs-near:#e9f1f3; --xs-tree:#0f2d27; --xs-tree2:#17443a;
+  --xs-snow:#f4f8f9; --xs-wall:#5b3527; --xs-wall2:#44261c; --xs-win:#ffd27a; --xs-wire:#0c1a1c; --xs-flake:255,255,255; --xs-star:.8;
+  --xs-shine:#fff; --xs-shade:#000; --xs-g1:#b98f3c; --xs-g2:#f0d690; --xs-g3:#a87f30; --xs-g4:#d9b765; }
+html[data-xmas="1"][data-t="light"] #tab-dashboard { --s1:#fff; --s2:#f5f8f7; --ln:rgba(20,52,44,.1); --ln2:rgba(20,52,44,.17);
+  --xs-sky1:#e3eef4; --xs-sky2:#eef5f8; --xs-sky3:#f8f3ea; --xs-far:#cfe0e8; --xs-mid:#dde9ee; --xs-near:#fff; --xs-tree:#2f6150; --xs-tree2:#447a66;
+  --xs-snow:#fff; --xs-wall:#8a5540; --xs-wall2:#704231; --xs-win:#ffc65c; --xs-wire:#3d5560; --xs-flake:150,182,200; --xs-star:0; }
+}
+
+/* ==== The flat look ====
+ * Every tunnel has its own flat colour, the same on every page. The chrome is
+ * ink on graphite, so the tunnels (and the status colours) are the only colour.
+ * Everything above is the old look in the "legacy" layer; what follows wins. */
+:root {
+  --font-sans: "Vazirmatn", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --l1: #3b82ff; --l2: #ff8a2b; --l3: #ff5c9e; --l4: #a37bff; --l5: #17c3d6; --l6: #c98f5a;
+  --lc: var(--l1);
+  --l-on: #101113; --train: #ffffff; --amber: #ffb52e;
+  --ctl-h: 40px; --ctl-r: 11px; --ctl-px: 16px;
+  --fs-h1: 2rem; --fw-h1: 800; --fs-h2: 1.375rem; --fs-h4: 0.9375rem; --fs-body: 0.875rem;
+  --r-sm: 8px; --r-md: 12px; --r-lg: 20px; --r-xl: 28px;
+  --ent-w-page: 1360px; --ent-gap: 16px; --ent-kpi-val: 34px;
+}
+:root[data-acc="blue"]:not([data-t="light"]) { --ac-fill: color-mix(in srgb, var(--ac) 78%, black); }
+:root[data-acc="blue"][data-t="light"] { --accent-l: 47%; }
+:root:not([data-acc]) { --ac: #ffffff; --ac-fill: #ffffff; --ac-on: #101113; }
+:root:not([data-acc])[data-t="light"] { --ac: #131417; --ac-fill: #131417; --ac-on: #ffffff; }
+body, body[data-t="dark"] {
+  --term: #0a0e17;
+  --bg: #1b1c1f; --sidebar-bg: #1b1c1f; --topbar-bg: #1b1c1f;
+  --s1: #25272b; --s2: #2f3237; --s3: #3b3e45; --sunk: rgba(255, 255, 255, .045);
+  --board: #111214; --strand: #7c818b;
+  --ln: rgba(255, 255, 255, .085); --ln2: rgba(255, 255, 255, .17); --ln3: #565a63;
+  --tx: #ffffff; --tx2: #e3e5e8; --mu: #b3b7be; --dim: #9ea3ab; --faint: #999ea6;
+  --ok: #3ddc84; --wr: #ffc53d; --er: #ff8f87; --info: #7fb2ff; --sc: #ff7ab0;
+  --lift: 0 24px 60px rgba(0, 0, 0, .5); --lift-sm: 0 0 0 rgba(0, 0, 0, 0);
+  --field: #1b1c1f; --neon-blue: var(--info);
+  --ac-hover: color-mix(in srgb, var(--ac-fill) 86%, var(--bg));
+}
+:root[data-t="light"], body[data-t="light"] {
+  --term: #0a0e17;
+  --bg: #ebebe8; --sidebar-bg: #ebebe8; --topbar-bg: #ebebe8;
+  --s1: #ffffff; --s2: #f3f3f1; --s3: #e4e4e0; --sunk: rgba(19, 20, 23, .045);
+  --board: #ffffff; --strand: #9b9d9b;
+  --ln: rgba(19, 20, 23, .1); --ln2: rgba(19, 20, 23, .2); --ln3: #a9aaa8;
+  --tx: #131417; --tx2: #26282c; --mu: #4c4f55; --dim: #595c62; --faint: #5d6066;
+  --ok: #09602f; --wr: #6f4300; --er: #b3201b; --info: #0a4dae; --sc: #b3246a;
+  --lift: 0 24px 60px rgba(19, 20, 23, .18); --lift-sm: 0 0 0 rgba(0, 0, 0, 0);
+  --field: #ffffff;
+  --ac-hover: color-mix(in srgb, var(--ac-fill) 84%, var(--s1));
+}
+:root[data-t="light"] { --l1: #3f86ff; --l2: #f27a12; --l3: #ec3f86; --l4: #9a72f5; --l5: #00a9bd; --l6: #bd8046; }
+@media (max-width: 640px) { :root { --fs-body: 0.9375rem; --fs-h1: 1.5rem; } }

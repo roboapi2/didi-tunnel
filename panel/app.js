@@ -3394,11 +3394,23 @@ function heroTopo(links, hubName, hubIp) {
     '</strong> ' + esc(tr('', 'Known endpoints')) + '</div></div><div class="didi-endpoints">' + endpoints + '</div></div>';
 }
 var _didiLinks = null, _didiStale = false;
-function didiNavValue(tab, value, state) {
+// Upstream 3.7.0 presentation helpers; no new API requests or polling.
+const stgPct = v => Math.max(0, Math.min(100, Number(v) || 0));
+const navNum = (n, kind) => `<b class="nl-n ${kind || ''}">${esc(String(n))}</b>`;
+const navBars = v => `<span class="nl-bars">${v.map(x => `<i style="--v:${stgPct(x)}%" class="${x >= 90 ? 's-down' : x >= 75 ? 's-warn' : ''}"></i>`).join('')}</span>`;
+function navSpark(hist) {
+  const r = [];
+  for (let i = Math.max(1, hist.length - 14); i < hist.length; i++) r.push(Math.max(0, (hist[i].total - hist[i - 1].total) / Math.max(1, (hist[i].t - hist[i - 1].t))));
+  const top = Math.max(...r, 1);
+  return r.length > 3 ? `<span class="nl-spark">${r.map(v => `<i style="--v:${Math.max(8, v / top * 100).toFixed(0)}%"></i>`).join('')}</span>` : '';
+}
+function didiNavValue(tab, value, state, visual) {
   document.querySelectorAll('#sideNav [data-tab="' + tab + '"], #drawerNav [data-tab="' + tab + '"]').forEach(button => {
     let meta = button.querySelector('.didi-nav-meta');
     if (!meta) { meta = document.createElement('span'); meta.className = 'didi-nav-meta'; meta.setAttribute('data-no-i18n',''); button.appendChild(meta); }
-    meta.textContent = value; meta.dataset.state = state || '';
+    meta.dataset.state = state || '';
+    if (visual) { meta.innerHTML = visual; meta.setAttribute('aria-label', String(value)); meta.title = String(value); }
+    else { meta.innerHTML = navNum(value); meta.removeAttribute('aria-label'); meta.removeAttribute('title'); }
   });
 }
 function didiRenderInventory() {
@@ -3418,9 +3430,15 @@ function didiUpdateView(d, links, down, up) {
   didiRenderInventory();
   const sum = didiSummary(links);
   didiNavValue('tunnel', sum.ok + '/' + sum.total, sum.total && sum.ok === sum.total ? 'ok' : sum.warn || sum.ok ? 'warn' : sum.total ? 'down' : '');
-  didiNavValue('dashboard', '↓ ' + didiRateValue(down), '');
+  const history = Array.isArray(d.history) ? d.history.filter(x => x && Number.isFinite(Number(x.t)) && Number.isFinite(Number(x.total))) : [];
+  didiNavValue('dashboard', '\u2193 ' + didiRateValue(down), '', navSpark(history));
   const cpu = (d.system || {}).cpu_pct;
-  if (cpu !== null && cpu !== undefined && Number.isFinite(Number(cpu))) didiNavValue('perf', Math.round(Number(cpu)) + '%', '');
+  if (cpu !== null && cpu !== undefined && Number.isFinite(Number(cpu))) {
+    const sys = d.system || {}, mem = sys.mem || {};
+    const values = [cpu, mem.pct, sys.disk_pct];
+    const visual = values.every(x => x !== null && x !== undefined && Number.isFinite(Number(x))) ? navBars(values.map(Number)) : '';
+    didiNavValue('perf', Math.round(Number(cpu)) + '%', '', visual);
+  }
 }
 $('didiTunnelSearch').addEventListener('input', didiRenderInventory);
 $('didiTunnelFilter').addEventListener('change', didiRenderInventory);

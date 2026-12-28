@@ -3,6 +3,18 @@
 Format: newest first. Versions are git tags; every tag has a GitHub release with `checksums.txt`.
 Builds before `v0.1.0` were numbered `panel-rN` (see the releases page).
 
+## v3.4.0 — 2026-12-28
+
+**Didi Tunnel interface compatibility update based on the authorized Hashem Panel v3.7.0 public-facing interface assets.**
+
+- Import the original 3.7.0 design tokens, base and enterprise styles, font styles and inline styling, with narrowly scoped Didi compatibility rules.
+- Align dashboard card layout with the original 3.7.0 layout: transfer totals, active connections and system metrics. Preserve the existing Didi tunnel inventory and endpoint topology.
+- Use the original presentation-only number badges, resource bars and traffic sparkline with existing Didi snapshot data; preserve text fallback when data is missing.
+- Modernize the two-column sidebar and update 99 existing Persian dictionary entries. Retain the Didi brand.
+- Extend the browser regression fixture to verify original menu indicators, resource thresholds and prior inventory/RTL behavior.
+
+This is a frontend-only compatibility release, not a full upstream backend merge. The original bundle was checked for new dependencies; unsupported pages, endpoints, polling, entitlement logic and tunnel functionality are not imported.
+
 ## v3.3.0 — 2026-12-28
 
 **Didi Tunnel operations workspace: an independent dashboard and tunnel inventory refresh.**
