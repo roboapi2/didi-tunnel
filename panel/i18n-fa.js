@@ -3890,5 +3890,18 @@ window.FA_TEXT = {
   "Sending a test alert…": "در حال فرستادن هشدار آزمایشی…",
   "Direct only": "فقط مستقیم",
   "Directly, and through a tunnel when Telegram is blocked here": "مستقیم؛ و اگر تلگرام اینجا بسته باشد، از راه تونل",
-  "This server already has tunnels. To connect one more foreign server, use the button below.": "این سرور از قبل تونل دارد. برای وصل کردن یک سرور خارج دیگر، دکمه‌ی پایین را بزنید."
+  "This server already has tunnels. To connect one more foreign server, use the button below.": "این سرور از قبل تونل دارد. برای وصل کردن یک سرور خارج دیگر، دکمه‌ی پایین را بزنید.",
+  "Tunnel inventory": "فهرست تونل‌ها",
+  "Total tunnels": "کل تونل‌ها",
+  "Waiting for data": "در انتظار داده",
+  "Last available snapshot": "آخرین دادهٔ موجود",
+  "Live snapshot": "وضعیت زنده",
+  "Search tunnels": "جستجوی تونل‌ها",
+  "All statuses": "همه وضعیت‌ها",
+  "No matching tunnels": "تونل مطابق جستجو یافت نشد",
+  "No configured tunnels": "تونلی تنظیم نشده است",
+  "Known endpoints": "مقصدهای شناخته‌شده",
+  "Unknown endpoint": "مقصد نامشخص",
+  "Exit fullscreen": "خروج از تمام‌صفحه",
+  "Endpoint topology": "نقشهٔ مقصدها"
 };

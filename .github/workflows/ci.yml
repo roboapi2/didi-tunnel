@@ -65,6 +65,7 @@ jobs:
       - name: panel JavaScript parses
         run: |
           for f in panel/app.js panel/i18n-fa.js; do node --check "$f"; done
+          node --test tests/didi_ui.test.cjs
       - name: generated docs are current
         run: |
           python3 tools/gen_docs.py
@@ -79,6 +80,28 @@ jobs:
             bash "$t" || fail=1
           done
           exit $fail
+
+  ui-browser:
+    # Playwright's pinned Chromium build supports the Ubuntu 24.04 runner.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser test dependency
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.51.1
+          npx playwright install --with-deps chromium
+      - name: Test dashboard, inventory, RTL and terminal controls using fixture data
+        run: node tests/didi_ui_browser.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: didi-ui-screenshots
+          path: /tmp/didi-ui-checks
+          if-no-files-found: warn
 
   lab:
     # Real Backhaul v0.7.2 hub/spoke, GRE reverse-path and Bagher labs in private
