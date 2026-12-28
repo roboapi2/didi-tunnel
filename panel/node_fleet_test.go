@@ -63,6 +63,24 @@ func TestNodeFleetOverviewCountsOnce(t *testing.T) {
 	}
 }
 
+func TestNodeFleetOverviewUnconfiguredOnline(t *testing.T) {
+	f := nodeTunTest(t)
+	dash := map[int]string{
+		0: `{"role":"","health_state":"down"}`,
+		1: `{"role":"iran","health_state":"down"}`,
+		2: `{"role":"","health_state":"down"}`,
+	}
+	f.plans[1].Peers = []setupPlanPeer{{ID: 4, RemotePub: "192.0.2.7"}}
+	nodeFleetFake(t, f, dash, nil)
+	v := nodeFleetOverview(context.Background())
+	want := map[int]string{0: "online", 1: "down", 2: "online"}
+	for _, server := range v.Servers {
+		if server.Health != want[server.ID] {
+			t.Fatalf("server %d health = %q; want %q", server.ID, server.Health, want[server.ID])
+		}
+	}
+}
+
 func TestNodeAlertsKeptForCentral(t *testing.T) {
 	nodeAlerts.Lock()
 	nodeAlerts.seq, nodeAlerts.events = 0, nil

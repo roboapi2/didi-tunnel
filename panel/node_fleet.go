@@ -445,8 +445,9 @@ func nodeFleetOverview(ctx context.Context) nodeFleetView {
 		if fs.Online && !fs.Held && fs.Error == "" {
 			out.Online++
 		}
-		if p, ok := plans[fs.ID]; ok { // the plan knows the first tunnel and joined hubs too
+		if p, ok := plans[fs.ID]; ok && p != nil { // the plan knows the first tunnel and joined hubs too
 			fs.Tunnels = len(p.Peers) + len(p.Uplinks)
+			fs.Health = nodeFleetDisplayHealth(fs.Health, fs.Role, fs.Online && !fs.Held && fs.Error == "", true, fs.Tunnels)
 		}
 		if fs.Traffic == nil {
 			continue

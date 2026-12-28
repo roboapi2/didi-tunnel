@@ -44,12 +44,36 @@ fs.mkdirSync(outDir,{recursive:true});
  assert.equal(await page.locator('#sideNav [data-tab=dashboard] .nl-spark i').count(),7,'upstream dashboard sparkline');
  assert.equal(await page.locator('#sideNav [data-tab=perf] .nl-bars i').count(),3,'upstream resource bars');
  assert.equal(await page.locator('#sideNav [data-tab=perf] .nl-bars .s-warn').count(),1,'upstream warning color threshold');
- assert.equal(await page.locator('#sideNav [data-tab=tunnel] .nl-n').innerText(),'6/8','upstream count badge');
+ assert.equal(await page.locator('#sideNav [data-tab=tunnel] .nl-lines i').count(),4,'upstream tunnel lines');
+ assert.equal(await page.locator('#sideNav [data-tab=tunnel] .nl-lines .s-down').count(),1,'down line');
+ assert.equal(await page.locator('#sideNav [data-tab=tunnel] .nl-lines .s-warn').count(),1,'degraded line');
+ assert.equal(await page.locator('#sideNav [data-tab=tunnel] .nl-lines .run').count(),2,'active line animation');
+ assert.equal(await page.locator('#sideNav [data-tab=tunnel] .didi-nav-meta').getAttribute('aria-label'),'6/8','accessible count');
+ await page.evaluate(()=>{
+   didiNavValue('nodes','2/3','',didiFleetMarks([{online:true,health:'online'},{online:true,health:'degraded'},{online:false}]));
+   didiNavValue('watchdog','On','ok',navSwitch(true));
+   const opener=document.createElement('button');opener.id='parityModalOpener';opener.textContent='Open test dialog';document.body.appendChild(opener);
+   const ov=document.createElement('div');ov.id='parityModalFixture';ov.hidden=true;ov.innerHTML='<div role="dialog"><button>OK</button></div>';document.body.appendChild(ov);
+   opener.focus();modalShow(ov,()=>modalHide(ov));
+ });
+ assert.equal(await page.locator('#sideNav [data-tab=nodes] .nl-dots i').count(),3,'upstream node dots');
+ assert.equal(await page.locator('#sideNav [data-tab=nodes] .nl-dots .s-down').count(),1);
+ assert.equal(await page.locator('#sideNav [data-tab=watchdog] .nl-sw.on').count(),1,'upstream watchdog mark');
+ const wdMark=await page.locator('#sideNav [data-tab=watchdog] .nl-sw.on').boundingBox();
+ assert.ok(wdMark && wdMark.width>=20 && wdMark.height>=10,'watchdog indicator has visible dimensions');
+
+ assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('role')),'dialog','dialog immediately receives keyboard focus');
+ await page.keyboard.press('Escape');
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'parityModalOpener','focus restored to opener');
+ assert.ok(await page.locator('#parityModalFixture').isHidden());
+ await page.evaluate(()=>{document.getElementById('parityModalFixture').remove();document.getElementById('parityModalOpener').remove();});
+
  assert.equal(await page.locator('#heroLink .didi-link').count(),8);
  assert.equal(await page.locator('#heroLink .didi-endpoint').count(),7);
  const navTitle = page.locator('#sideNav [data-tab=dashboard] > span').first();
  assert.ok(await navTitle.evaluate(el=>el.scrollWidth <= el.clientWidth+1),'dashboard navigation title is not truncated');
  assert.ok(await page.locator('#chartCard').evaluate(el=>el.getBoundingClientRect().top < document.getElementById('didiMapCard').getBoundingClientRect().top),'charts come before topology');
+ await page.evaluate(()=>document.getElementById('tab-dashboard').scrollIntoView());
  await page.screenshot({path:path.join(outDir,'dashboard.png')});
  await page.locator('#didiMapCard').scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(outDir,'topology.png')});
