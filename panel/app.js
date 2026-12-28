@@ -411,6 +411,7 @@ function goTab(name) {
     openBagherLicModal('cluster');
     return;
   }
+  if (name !== 'terminal' && $('termWrap').classList.contains('full')) termSetFullscreen(false);
   ['dashboard','tunnel','cluster','nodes','setup','xray','customers','autopilot','logs','perf','watchdog','doctor','benchmark','spoof','update','settings','terminal'].forEach(t => { const el = $('tab-'+t); if (el) el.hidden = t !== name; });
   const markTab = b => {
     const on = b.dataset.tab === name;
@@ -431,7 +432,7 @@ function goTab(name) {
     clSyncPoll(); // a copy of tunnels that runs, or the last result
   }
   if (name === 'perf') loadPerf();
-  if (name === 'tunnel') { loadCarrier(); loadFleet(); loadTunnelHealth(); loadUsage(); loadLimits(); loadXray(true); }
+  if (name === 'tunnel') { didiRenderInventory(); loadCarrier(); loadFleet(); loadTunnelHealth(); loadUsage(); loadLimits(); loadXray(true); }
   if (name === 'watchdog') loadWatchdog();
   if (name === 'doctor') loadDoctor();
   if (name === 'benchmark') { loadBenchmark(); loadPathTest(); }
@@ -1234,7 +1235,7 @@ function tokenRGB(name) {
 const rgba = (c, a) => 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
 function engLabel(e) {
   e = String(e || '').toLowerCase();
-  return e === 'backhaul' ? 'Backhaul' : e === 'frp' ? 'FRP' : e === 'bagher' ? 'Bagher' : '';
+  return e === 'backhaul' || e === 'gre-backhaul' ? 'Backhaul' : e === 'frp' ? 'FRP' : e === 'bagher' ? 'Bagher' : '';
 }
 // Dashboard state: unset (fresh install), ok, warn, err.
 function dashState(d, unset, bagherUp) {
@@ -1757,7 +1758,7 @@ function renderTunnel(st) {
   if (!mainRate && st.rx == null && !(tunPeerCache || []).length && dashT && dashT.speed_down != null) mainRate = { dn: dashT.speed_down, up: dashT.speed_up };
   const mainPing = linkPing(st);
   const mainViz = !hasMain ? '' : tunViz({
-    state: vizState(st) || (up ? 'ok' : 'down'),
+    state: didiLinkState(d.health_state || st.health_state || (!peers.length ? d.health : ''), !!f.up, !!g.exists),
     here: tr('', 'This server'), hereSub: tr('', isIran ? 'Iran' : 'Foreign') + (st.local_pub ? ' · ' + st.local_pub : ''),
     there: st.name || tr('', isIran ? 'Foreign server' : 'Iran server'), thereSub: st.remote_pub || gre.peer_ip || st.gre_peer || '',
     tags: [[bhSvc ? 'Backhaul' : 'FRP', 'eng'], [eng !== 'frp' ? st.transport : '', ''], [usesGre ? 'GRE' : '', 'gre']],
@@ -2680,11 +2681,14 @@ async function refreshDash() {
     const unset = window._hashemEmpty === true && !on && !bagherUp && !xrLinks.length;
     // a server whose only tunnel is Xray is as healthy as its links
     const xrOnly = xrLinks.length && !on && !(d.gre || {}).exists && !(d.frp || {}).svc;
-    const state = dashState(d, unset, bagherUp || (xrOnly && xrLinks.some(x => x.link === 'up' || x.link === 'listening')));
+    const baseState = dashState(d, unset, bagherUp || (xrOnly && xrLinks.some(x => x.link === 'up' || x.link === 'listening')));
     const g = d.gre || {}, f = d.frp || {};
     const role = String(d.role || '').toLowerCase();
     const iran = /iran|master/.test(role), foreign = /foreign/.test(role);
     const engine = engLabel(d.active_engine);
+    const links = unset ? [] : dashLinks(d, bObj, iran, foreign);
+    const summary = didiSummary(links);
+    const state = summary.total ? (summary.ok === summary.total ? 'ok' : summary.ok || summary.warn ? 'warn' : 'err') : baseState;
     // The tunnel made in Setup is one more server next to the peers (the map
     // draws it too), so "3 servers" must count it, unless it is a peer itself.
     const hasMain = multi && !d.base_peer && !!(g.exists || f.up || f.svc);
@@ -2698,7 +2702,7 @@ async function refreshDash() {
     const reasons = d.reasons || [];
     set('kpiStatusSub', state === 'unset' ? tr('', 'Run Setup to create the tunnel')
       : (state !== 'ok' && reasons.length) ? reasons[0]
-      : multi ? upPeers + ' / ' + nSrv + ' ' + tr('', 'tunnels up')
+      : summary.total ? summary.ok + ' / ' + summary.total + ' ' + tr('', 'tunnels up')
       : state === 'ok' ? tr('', 'All links are working') : tr('', 'No link is answering'));
     set('heroLocalName', tr('', iran ? 'Iran server' : foreign ? 'Foreign server' : 'This server'));
     set('heroLocalIp', d.local_pub || '—');
@@ -2735,20 +2739,13 @@ async function refreshDash() {
     // Once a tunnel exists the wire becomes a map of every link this server holds.
     const heroLinkEl = $('heroLink');
     if (heroLinkEl) {
-      const links = unset ? [] : dashLinks(d, bObj, iran, foreign);
       heroLinkEl.classList.toggle('topo', links.length > 0);
       let host = heroLinkEl.querySelector('.hero-topo-host');
       if (!host) { host = document.createElement('div'); host.className = 'hero-topo-host'; heroLinkEl.appendChild(host); }
       // this server's address, then any other one a tunnel leaves from (a
       // peer set to another IP of a server with several)
       const hubIps = [...new Set([d.local_pub, ...(d.peers || []).map(p => p.local_pub)].filter(Boolean))];
-      host.innerHTML = links.length ? heroTopo(links, tr('', iran ? 'Iran server' : foreign ? 'Foreign server' : 'This server'), hubIps.join(' · ') || '—') : '';
-      host.querySelectorAll('[data-goto-link]').forEach(b => {
-        b.onclick = () => {
-          const k = b.dataset.gotoLink;
-          if (/^xray\d+$/.test(k)) gotoXrayLink(k.slice(4)); else if (k) gotoPeerCard(k); else goTab('tunnel');
-        };
-      });
+      didiRenderLinks(host, links.length ? heroTopo(links, tr('', iran ? 'Iran server' : foreign ? 'Foreign server' : 'This server'), hubIps.join(' · ') || '—') : '');
     }
     // With several servers the big number is the average of their pings (the
     // best one hid a slow server); each server counts once.
@@ -2769,7 +2766,7 @@ async function refreshDash() {
       if (avgMode) { lb.removeAttribute('data-i18n'); lb.textContent = tr('', 'Average latency'); }
       else { lb.setAttribute('data-i18n', 'kpi_latency'); lb.textContent = tr('kpi_latency', 'Latency'); } } }
     set('kpiPing', hasMs ? Math.round(ms) + ' ms' : '—');
-    const avgNote = avgMode && hasMs ? `<span class="qs-hint u-ml-8 u-o-70">${esc(tr('', 'average of') + ' ' + pingN + (pingN < nSrv ? ' / ' + nSrv : '') + ' ' + tr('', 'servers'))}</span>` : '';
+    const avgNote = avgMode && hasMs ? `<span class="qs-hint u-ml-8 u-o-70">${esc(tr('', 'average of') + ' ' + pingN + (pingN < nSrv ? ' / ' + nSrv : '') + ' ' + tr('', 'tunnels'))}</span>` : '';
     setHTML('kpiPingSub', hasMs ? latBadge(ms) + (d.icmp_filtered ? icmpChip() : avgNote) : esc(tr('', unset ? 'No tunnel yet' : 'No answer')));
 
     // Live traffic
@@ -2784,6 +2781,7 @@ async function refreshDash() {
       if (b.down != null && a.down != null && b.down >= a.down) rtDown = (b.down - a.down) / dt;
     }
     setTraffic(t, rtDown, rtUp);
+    didiUpdateView(d, links, rtDown, rtUp);
 
     // Connections: now, and the peak over the chart range
     let peak = null;
@@ -3080,7 +3078,7 @@ async function refreshDash() {
     { const dp = $('detPulse'); if (dp) dp.classList.toggle('off', !on); }
     const ck = d.checked ? new Date(d.checked) : null;
     set('dashChecked', ck && !isNaN(ck) ? tr('', 'Checked') + ' ' + ck.toLocaleTimeString([], tzOpt({ hour: '2-digit', minute: '2-digit', second: '2-digit' })) : '—');
-  } catch(e) { reportErr('dashboard', e); /* keep old values; N/A already default */ return false; }
+  } catch(e) { _didiStale = true; didiRenderInventory(); didiNavValue('dashboard', '—', 'warn'); didiNavValue('tunnel', '—', 'warn'); reportErr('dashboard', e); return false; }
   return true;
 }
 // gre_name: the GRE interface as shown in the Details card ("missing" when it does not exist).
@@ -3263,8 +3261,7 @@ function dashLinks(d, bObj, iran, foreign) {
   const eng = String(d.active_engine || '').toLowerCase();
   const msOf = o => { const p = linkPing(o); return p.ok ? p.txt : ''; };
   if (!d.base_peer && (g.exists || f.up || f.svc)) {
-    const up = !!(g.exists || f.up);
-    // the dashboard's own counters (every 5 s, with the peers'): the 15 s
+    // The dashboard's own counters (every 5 s, with the peers'): the 15 s
     // status poll left this speed behind Live traffic and stuck in between
     let rate = d.main_rx != null ? linkRate('main', d.main_rx, d.main_tx, d.counters_at)
       : linkRate('main', st.rx, st.tx, _statusCountersAt);
@@ -3273,15 +3270,15 @@ function dashLinks(d, bObj, iran, foreign) {
     L.push({ key: 'main', name: peers.length ? firstName(d.main_name, '') : d.main_name || tr('', foreign ? 'Iran server' : 'Foreign server'),
       ip: d.remote_pub || g.peer || '', state: vizState(st) || (up ? 'ok' : 'down'),
       eng: /backhaul/.test(eng) || /^backhaul/.test(f.svc || '') ? 'Backhaul' : 'FRP', gre: !!g.exists,
-      lat: msOf(st.health_state ? st : d), rate });
+      lat: msOf(st.health_state ? st : d), rate, ports: compactPorts(tunnelPortEntries({ engine: d.active_engine, svc: f.svc, proxies: f.proxies, proxy_ports: f.proxy_ports })) });
   }
   peers.forEach(p => {
     const bh = p.engine === 'backhaul' || p.engine === 'gre-backhaul' || /backhaul/.test(p.frps_svc || '');
     // a tunnel that leaves from another address of this server says which
     const via = p.local_pub && d.local_pub && p.local_pub !== d.local_pub ? p.local_pub : '';
     L.push({ key: String(p.id), name: p.name || ('peer-' + p.id), ip: p.remote_pub || '', via,
-      state: vizState(p) || ((p.gre_up || p.frp_up) ? 'ok' : 'down'), eng: bh ? 'Backhaul' : 'FRP',
-      gre: !(p.engine === 'backhaul' || p.no_gre), lat: msOf(p), rate: linkRate('p' + p.id, p.rx, p.tx, d.counters_at) });
+      state: didiLinkState(p.health_state, !!p.frp_up, !!p.gre_up), eng: bh ? 'Backhaul' : 'FRP',
+      gre: !(p.engine === 'backhaul' || p.no_gre), lat: msOf(p), rate: linkRate('p' + p.id, p.rx, p.tx, d.counters_at), ports: compactPorts(p.raw_ports || p.ports) });
   });
   if (bObj && (bObj.is_active || bObj.has_config || bObj.remote_host)) {
     // Bagher's speed from its port counters (bagher-1 the first link)
@@ -3289,17 +3286,17 @@ function dashLinks(d, bObj, iran, foreign) {
     const bRate = (tag) => bc[tag] ? linkRate(tag, bc[tag][0], bc[tag][1], d.counters_at) : null;
     L.push({ key: 'bagher', name: bObj.name || 'Bagher', ip: bObj.remote_host || '',
       state: bObj.connected ? 'ok' : (bObj.is_active ? 'warn' : 'down'), eng: 'SSH', gre: false,
-      lat: bObj.latency_ms > 0 ? Math.round(bObj.latency_ms) + 'ms' : '', rate: bRate('bagher-1') });
+      lat: bObj.latency_ms > 0 ? Math.round(bObj.latency_ms) + 'ms' : '', rate: bRate('bagher-1'), ports: compactPorts(bObj.ports) });
     // more foreign servers on the same Bagher hub
     (Array.isArray(bObj.links) ? bObj.links : []).forEach(l => L.push({ key: 'bagher' + l.id, name: l.name || 'Bagher ' + l.id,
       ip: l.remote_host || '', state: l.connected ? 'ok' : (l.is_active ? 'warn' : 'down'), eng: 'SSH', gre: false,
-      lat: l.latency_ms > 0 ? Math.round(l.latency_ms) + 'ms' : '', rate: bRate('bagher-' + l.id) }));
+      lat: l.latency_ms > 0 ? Math.round(l.latency_ms) + 'ms' : '', rate: bRate('bagher-' + l.id), ports: compactPorts(l.ports) }));
   }
   // Xray tunnel links (their foreign end: "listening" waits for Iran)
   (d.xray || []).forEach(x => L.push({ key: 'xray' + x.id, name: x.name || ('Xray ' + x.id), ip: x.remote || '',
     state: x.link === 'up' ? 'ok' : (x.link === 'listening' || x.link === 'checking') ? 'warn' : 'down',
     eng: 'Xray · ' + xrWireName(x), gre: false, lat: x.ping_ms > 0 ? Math.round(x.ping_ms) + 'ms' : '',
-    rate: linkRate('xray-' + x.id, x.rx, x.tx, d.counters_at) }));
+    rate: linkRate('xray-' + x.id, x.rx, x.tx, d.counters_at), ports: compactPorts(x.ports) }));
   return L;
 }
 // xrWireName: a link's transport in a word (Reality, XHTTP, CDN, mKCP...).
@@ -3313,47 +3310,119 @@ function gotoXrayLink(id) {
   goTab('xray');
   setTimeout(() => { const el = $('xrLink' + id); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 400);
 }
-function heroTopo(links, hubName, hubIp) {
-  const shown = links.slice(0, links.length > HT_MAX ? HT_MAX - 1 : HT_MAX);
-  const more = links.length - shown.length;
-  const rows = shown.length + (more ? 1 : 0), H = rows * HT_ROW, mid = H / 2;
-  const now = Date.now() / 1000;
-  const wire = (l, i) => {
-    const y = i * HT_ROW + HT_ROW / 2;
-    const d = `M0 ${mid} C130 ${mid} 170 ${y} 300 ${y}`;
-    const pk = (cls, bps, dy) => {
-      const dur = flowDur(bps);
-      if (l.state === 'down' || !dur) return '';
-      return `<path class="ht-pk ${cls}" d="${d}" transform="translate(0 ${dy})" style="animation-duration:${dur}s;animation-delay:${(-(now % dur)).toFixed(2)}s"/>`;
-    };
-    return `<g class="ht-w ht-${l.state}">${l.gre && l.state !== 'down' ? `<path class="ht-gre" d="${d}"/>` : ''}<path class="ht-base" d="${d}"/>`
-      + pk('ht-up', l.rate && l.rate.up, -2.5) + pk('ht-dn', l.rate && l.rate.dn, 2.5) + '</g>';
-  };
-  const node = l => {
-    const r = l.rate, meta = [];
-    if (l.state === 'down') meta.push(`<span class="ht-err">${esc(tr('', 'No connection'))}</span>`);
-    else {
-      if (l.lat) meta.push(`<span class="ht-lat">${esc(l.lat)}</span>`);
-      if (r) meta.push(`<span class="tv-dn">↓ ${esc(fmtRate(r.dn))}</span><span class="tv-up">↑ ${esc(fmtRate(r.up))}</span>`);
-      if (l.via) meta.push(`<span class="ht-via" data-no-i18n>${esc(tr('', 'via') + ' ' + l.via)}</span>`);
-    }
-    return `<button type="button" class="ht-node ht-${l.state}" data-goto-link="${esc(l.key)}">
-      <i class="ht-dot" aria-hidden="true"></i>
-      <span class="ht-id"><b data-no-i18n>${esc(l.name)}</b><small data-no-i18n>${esc(l.ip)}</small></span>
-      <span class="ht-tags"><span class="ht-eng" data-no-i18n>${esc(l.eng)}</span>${l.gre ? '<span class="ht-gre-tag">GRE</span>' : ''}</span>
-      <span class="ht-meta">${meta.join('')}</span>
-    </button>`;
-  };
-  return `<div class="hero-topo">
-    <div class="hero-node ht-hub">
-      <span class="hero-node-ic" aria-hidden="true">${ICO_SRV}</span>
-      <span class="hero-node-name">${esc(hubName)}</span>
-      ${String(hubIp).split(' · ').map(ip => `<span class="hero-node-ip" data-no-i18n>${esc(ip)}</span>`).join('')}
-    </div>
-    <svg class="ht-wires" viewBox="0 0 300 ${H}" preserveAspectRatio="none" height="${H}" aria-hidden="true">${shown.map(wire).join('')}${more ? wire({ state: 'more' }, shown.length) : ''}</svg>
-    <div class="ht-nodes">${shown.map(node).join('')}${more ? `<button type="button" class="ht-node ht-more" data-goto-link="">+${more} ${esc(tr('', 'more'))}</button>` : ''}</div>
-  </div>`;
+// DIDI_UI_CORE_BEGIN
+function didiLinkState(health, serviceUp, interfaceUp) {
+  switch (String(health || '').toLowerCase()) {
+    case 'healthy': return 'ok';
+    case 'degraded': return 'warn';
+    case 'down': return 'down';
+    default: return serviceUp ? 'warn' : interfaceUp ? 'warn' : 'down';
+  }
 }
+function didiGroupLinks(links) {
+  const groups = new Map();
+  links.forEach((link, index) => {
+    const address = String(link.ip || '').trim();
+    // An unknown destination is never assumed to be another tunnel's server.
+    const normalized = address && address !== '—' ? address.toLowerCase() : '';
+    const key = normalized ? 'ip:' + normalized : 'unknown:' + index;
+    if (!groups.has(key)) groups.set(key, { address: normalized ? address : '', links: [] });
+    groups.get(key).links.push(link);
+  });
+  return [...groups.values()];
+}
+function didiSummary(links) {
+  const out = { total: links.length, ok: 0, warn: 0, down: 0, endpoints: 0 };
+  links.forEach(l => { out[l.state === 'ok' ? 'ok' : l.state === 'down' ? 'down' : 'warn']++; });
+  out.endpoints = didiGroupLinks(links).filter(g => g.address).length;
+  return out;
+}
+function didiFilterLinks(links, query, state) {
+  const q = String(query || '').trim().toLowerCase();
+  return links.filter(l => (!state || state === 'all' || l.state === state) &&
+    (!q || [l.name,l.ip,l.eng,...(Array.isArray(l.ports) ? l.ports : [])].join(' ').toLowerCase().includes(q)));
+}
+function didiStateLabel(state) {
+  return tr('', state === 'ok' ? 'Healthy' : state === 'down' ? 'Down' : 'Degraded');
+}
+function didiRateValue(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? fmtRate(v) : '—';
+}
+function didiLinkRow(l, showAddress) {
+  const state = l.state === 'ok' ? 'ok' : l.state === 'down' ? 'down' : 'warn';
+  const value = v => '<bdi data-no-i18n>' + esc(v == null || v === '' ? '—' : String(v)) + '</bdi>';
+  const metric = (label, v) => '<span class="didi-metric"><small>' + esc(tr('', label)) + '</small>' + value(v) + '</span>';
+  return '<button type="button" class="didi-link" data-state="' + state + '" data-goto-link="' + esc(String(l.key ?? '')) + '">' +
+    '<span class="didi-link-title"><span class="didi-link-name" data-no-i18n>' + esc(l.name || '—') + '</span>' +
+    '<span class="didi-state"><span class="didi-dot" aria-hidden="true"></span>' + esc(didiStateLabel(state)) + '</span></span>' +
+    '<span class="didi-link-sub">' + value(l.eng) + (l.gre ? ' <span data-no-i18n>GRE</span>' : '') + (showAddress ? ' ' + value(l.ip) : '') + '</span>' +
+    '<span class="didi-metrics">' + metric('Latency', l.lat) + metric('Download', didiRateValue(l.rate && l.rate.dn)) +
+    metric('Upload', didiRateValue(l.rate && l.rate.up)) + '</span>' +
+    '<span class="didi-link-foot">' + metric('Ports', Array.isArray(l.ports) ? l.ports.join(', ') : '') +
+    '<span class="didi-detail">' + esc(tr('', 'Details')) + ' <span aria-hidden="true">›</span></span></span></button>';
+}
+// DIDI_UI_CORE_END
+function didiGotoLink(k) {
+  if (/^xray\d+$/.test(k)) gotoXrayLink(k.slice(4));
+  else if (/^bagher(?:\d+)?$/.test(k)) gotoPeerCard('bagher');
+  else if (k) gotoPeerCard(k);
+  else goTab('tunnel');
+}
+function didiRenderLinks(host, html) {
+  if (!host) return;
+  // Do not lose keyboard focus during the five-second refresh.
+  const active = document.activeElement;
+  const focused = active && host.contains(active) && active.dataset.gotoLink !== undefined ? active.dataset.gotoLink : null;
+  if (host._didiMarkup === html) return;
+  host._didiMarkup = html;
+  host.innerHTML = html;
+  host.querySelectorAll('[data-goto-link]').forEach(b => {
+    b.onclick = () => didiGotoLink(b.dataset.gotoLink);
+    if (focused !== null && b.dataset.gotoLink === focused) b.focus({preventScroll: true});
+  });
+}
+function heroTopo(links, hubName, hubIp) {
+  const groups = didiGroupLinks(links);
+  const sum = didiSummary(links);
+  const local = '<div class="didi-map-local"><span class="didi-map-icon" aria-hidden="true">' + ICO_SRV + '</span><div><strong>' +
+    esc(hubName) + '</strong><div class="didi-map-address" data-no-i18n>' + esc(hubIp || '—') + '</div></div></div>';
+  const endpoints = groups.map(group => '<article class="didi-endpoint"><header><bdi data-no-i18n>' +
+    esc(group.address || tr('', 'Unknown endpoint')) + '</bdi><span>' + group.links.length + ' ' + esc(tr('', group.links.length === 1 ? 'tunnel' : 'tunnels')) +
+    '</span></header><div class="didi-endpoint-links">' + group.links.map(l => didiLinkRow(l, false)).join('') + '</div></article>').join('');
+  return '<div class="didi-map"><div class="didi-map-head">' + local + '<div class="didi-map-count"><strong>' + sum.endpoints +
+    '</strong> ' + esc(tr('', 'Known endpoints')) + '</div></div><div class="didi-endpoints">' + endpoints + '</div></div>';
+}
+var _didiLinks = null, _didiStale = false;
+function didiNavValue(tab, value, state) {
+  document.querySelectorAll('#sideNav [data-tab="' + tab + '"], #drawerNav [data-tab="' + tab + '"]').forEach(button => {
+    let meta = button.querySelector('.didi-nav-meta');
+    if (!meta) { meta = document.createElement('span'); meta.className = 'didi-nav-meta'; meta.setAttribute('data-no-i18n',''); button.appendChild(meta); }
+    meta.textContent = value; meta.dataset.state = state || '';
+  });
+}
+function didiRenderInventory() {
+  const host = $('didiTunnelCards'), search = $('didiTunnelSearch'), filter = $('didiTunnelFilter');
+  if (!host || !search || !filter) return;
+  const links = _didiLinks || [], summary = didiSummary(links);
+  for (const k of ['total','ok','warn','down']) $('didiCount-' + k).textContent = _didiLinks === null ? '—' : summary[k];
+  $('didiFresh').textContent = tr('', _didiStale ? 'Last available snapshot' : _didiLinks === null ? 'Waiting for data' : 'Live snapshot');
+  $('didiFresh').dataset.state = _didiStale ? 'warn' : _didiLinks === null ? '' : 'ok';
+  const matches = didiFilterLinks(links, search.value, filter.value);
+  $('didiMatchCount').textContent = matches.length + ' / ' + links.length;
+  const empty = _didiLinks === null ? 'Waiting for data' : links.length ? 'No matching tunnels' : 'No configured tunnels';
+  didiRenderLinks(host, matches.length ? matches.map(l => didiLinkRow(l, true)).join('') : '<p class="didi-empty">' + esc(tr('', empty)) + '</p>');
+}
+function didiUpdateView(d, links, down, up) {
+  _didiLinks = links; _didiStale = false;
+  didiRenderInventory();
+  const sum = didiSummary(links);
+  didiNavValue('tunnel', sum.ok + '/' + sum.total, sum.total && sum.ok === sum.total ? 'ok' : sum.warn || sum.ok ? 'warn' : sum.total ? 'down' : '');
+  didiNavValue('dashboard', '↓ ' + didiRateValue(down), '');
+  const cpu = (d.system || {}).cpu_pct;
+  if (cpu !== null && cpu !== undefined && Number.isFinite(Number(cpu))) didiNavValue('perf', Math.round(Number(cpu)) + '%', '');
+}
+$('didiTunnelSearch').addEventListener('input', didiRenderInventory);
+$('didiTunnelFilter').addEventListener('change', didiRenderInventory);
 // Scroll to a peer's full card (switches tab if needed).
 function gotoPeerCard(peerId) {
   goTab('tunnel');
@@ -4412,6 +4481,7 @@ async function loadVersion(force) {
     $('updChannelWarn').classList.toggle('hidden', !isDev);
     const badge = $('updBadge'); if (badge) badge.classList.toggle('hidden', !v.update_available);
     if (typeof drawerSync === 'function') drawerSync();
+    didiNavValue('update', v.current || '—', v.update_available ? 'warn' : '');
 
     const failed = !v.latest || v.latest === 'unknown';
     $('updTo').hidden = !v.update_available;
@@ -4699,15 +4769,16 @@ function termLoadLibs() {
 }
 function termSetDot(state, label) {
   const d = $('termDot');
-  if (d) { d.className = 'status-indicator ' + (state === 'on' ? 'active' : state === 'warn' ? 'offline' : ''); $('termDotTxt').textContent = label; }
+  if (d) { d.className = 'status-indicator ' + (state === 'on' ? 'active' : state === 'warn' ? 'offline' : ''); $('termDotTxt').textContent = tr('', label); }
   const live = $('termLiveDot'); if (live) live.classList.toggle('hidden', state !== 'on');
-  const btn = $('termConnBtn'); if (btn) btn.textContent = state === 'on' ? 'Disconnect' : 'Connect';
+  const btn = $('termConnBtn'); if (btn) btn.textContent = tr('', state === 'on' ? 'Disconnect' : 'Connect');
+  didiNavValue('terminal', tr('', state === 'on' ? 'Connected' : 'Disconnected'), state === 'on' ? 'ok' : '');
 }
 function termOverlay(show, title, sub) {
   const ov = $('termOverlay'); if (!ov) return;
   ov.classList.toggle('hidden', !show);
-  if (title) $('termOverlayTitle').textContent = title;
-  if (sub) $('termOverlaySub').textContent = sub;
+  if (title) $('termOverlayTitle').textContent = tr('', title);
+  if (sub) $('termOverlaySub').textContent = tr('', sub);
 }
 
 // ---- optional TOTP 2FA (Settings) ----
@@ -5328,15 +5399,24 @@ $('termKillBtn').onclick = async () => {
   termDisconnect();
 };
 $('termClearBtn').onclick = () => { termState.term && termState.term.clear(); termState.term && termState.term.focus(); };
-$('termFullBtn').onclick = () => { const w = $('termWrap'); w.classList.toggle('full'); setTimeout(() => { try { termState.fit.fit(); termSendResize(); } catch(_){ /* term.fit / ws send / close: harmless if terminal not ready */ } }, 60); };
+function termSetFullscreen(on) {
+  $('termWrap').classList.toggle('full', !!on);
+  $('termFullBar').hidden = !on;
+  $('termFullBtn').setAttribute('aria-pressed', String(!!on));
+  if (on) $('termFullExit').focus();
+  else if (!$('tab-terminal').hidden) $('termFullBtn').focus();
+  setTimeout(() => { try { termState.fit.fit(); termSendResize(); } catch (_) {} }, 60);
+}
+$('termFullBtn').onclick = () => termSetFullscreen(!$('termWrap').classList.contains('full'));
+$('termFullExit').onclick = () => termSetFullscreen(false);
+$('termFullBar').addEventListener('keydown', e => { if (e.key === 'Escape') termSetFullscreen(false); });
 $('termFontUp').onclick = () => { termState.fontSize = Math.min(22, termState.fontSize + 1); if (termState.term) { termState.term.options.fontSize = termState.fontSize; try { termState.fit.fit(); termSendResize(); } catch(_){ /* term.fit / ws send / close: harmless if terminal not ready */ } } };
 $('termFontDown').onclick = () => { termState.fontSize = Math.max(10, termState.fontSize - 1); if (termState.term) { termState.term.options.fontSize = termState.fontSize; try { termState.fit.fit(); termSendResize(); } catch(_){ /* term.fit / ws send / close: harmless if terminal not ready */ } } };
 $('termCopyBtn').onclick = async () => {
   try {
     const sel = termState.term ? termState.term.getSelection() : '';
     if (!sel) { toastWarn('nothing selected', 'Drag to select text in the terminal first.'); return; }
-    await navigator.clipboard.writeText(sel);
-    toastOk('copied', sel.length + ' chars');
+    copyTextSafe(sel, 'copied', sel.length + ' chars');
   } catch(e) { toastErr('copy failed', e.message); }
 };
 $('termSearchBtn').onclick = () => { $('termSearchBar').classList.toggle('hidden'); $('termSearchInput').focus(); };
@@ -7257,6 +7337,7 @@ async function loadWatchdog() {
   try {
     const s = await api('/api/watchdog');
     wdState = s;
+    didiNavValue('watchdog', tr('', s.enabled ? 'On' : 'Off'), s.enabled && s.status === 'up' ? 'ok' : '');
 
     // Status hero card: one state (off / ok / bad) colours the shield, the
     // headline and the edge; the toggle and the numbers sit under it.
@@ -8869,7 +8950,7 @@ if ($('docCopyBtn')) $('docCopyBtn').onclick = () => { if (doctorData) copyTextS
 // Pollers (makePoller): skip while hidden, exponential backoff up to 60s on failure, immediate run on return.
 makePoller(async () => { if ($('app').classList.contains('hidden')) return true; return await refresh(); }, 15000);
 armLogFollow();
-makePoller(async () => { if ($('app').classList.contains('hidden') || $('tab-dashboard').hidden) return true; return await refreshDash(); }, 5000);
+makePoller(async () => { if ($('app').classList.contains('hidden') || ($('tab-dashboard').hidden && $('tab-tunnel').hidden)) return true; return await refreshDash(); }, 5000);
 document.addEventListener('visibilitychange', () => {
   const badge = $('chartLiveBadge');
   const cv = $('trafficChart');
@@ -9147,8 +9228,7 @@ function fleetRender(d) {
   sum.style.color = FLEET_COL[state];
   $('fleetMeta').textContent = fleetFmt('fleet_meta', { time: String(d.checked || '').slice(11, 19) + ' UTC', s: d.interval_s || 15 }) + (d.snapshot_age_ms >= 0 ? ' · ' + tr('fleet_updated', 'updated') + ' ' + Math.round(d.snapshot_age_ms / 1000) + 's ' + tr('fleet_ago', 'ago') : '');
   const topo = $('fleetTopo');
-  topo.innerHTML = heroTopo(fleetLinks(nodes), tr('fleet_hub', 'Iran hub'), d.hub || '');
-  topo.querySelectorAll('[data-goto-link]').forEach(b => b.onclick = () => gotoPeerCard(b.dataset.gotoLink || 'main'));
+  didiRenderLinks(topo, heroTopo(fleetLinks(nodes), tr('fleet_hub', 'Iran hub'), d.hub || ''));
   $('fleetGrid').innerHTML = nodes.map(n => {
     const st = n.stats || {}, ms = fleetMs(n) >= 0 ? Math.round(fleetMs(n)) : null;
     const eng = n.engine === 'backhaul' ? 'Backhaul (no GRE)' : n.engine === 'gre-backhaul' ? 'Backhaul (with GRE)' : 'FRP';
@@ -13850,6 +13930,7 @@ async function nodeFleetLoad() {
 function nodeFleetRender() {
   const body = $('nodeFleetBody'), f = _nodeFleet;
   if (!body || !f) return;
+  didiNavValue('nodes', String(f.online || 0) + '/' + String((f.servers || []).length), f.online === (f.servers || []).length && f.online ? 'ok' : '');
   const t = f.totals || {};
   const pct = v => (typeof v === 'number' && v >= 0) ? v.toFixed(0) + '%' : '—';
   const sum = `<div class="cs-sum">${[

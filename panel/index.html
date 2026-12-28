@@ -1775,6 +1775,87 @@
   .u-wrap { flex-wrap:wrap !important; }
   .u-bg-field { background:var(--field); }
   .u-self-start { justify-self:start !important; align-self:start !important; }
+
+/* Didi operations workspace — independent visual system, using shared theme tokens. */
+#app .didi-overview { display:grid; gap:16px; margin-block-end:16px; padding:20px; }
+.didi-section-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.didi-section-head h2 { font-size:var(--fs-h2); letter-spacing:-.02em; }
+.didi-fresh { font-size:var(--fs-small); color:var(--mu); }
+.didi-fresh[data-state="ok"] { color:var(--ok); }
+.didi-fresh[data-state="warn"] { color:var(--wr); }
+.didi-counts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.didi-counter { display:grid; gap:8px; padding:14px; border:1px solid var(--ln2); border-inline-start:3px solid var(--ac); border-radius:var(--r-md); background:var(--s2); min-width:0; }
+.didi-counter span { color:var(--mu); font-size:var(--fs-small); }
+.didi-counter strong { font-size:1.75rem; line-height:1.2; font-variant-numeric:tabular-nums; }
+.didi-counter[data-state="ok"] { border-inline-start-color:var(--ok); }
+.didi-counter[data-state="warn"] { border-inline-start-color:var(--wr); }
+.didi-counter[data-state="down"] { border-inline-start-color:var(--er); }
+.didi-filters { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto; gap:12px; align-items:end; }
+.didi-filters .fg { margin:0; min-width:0; }
+.didi-match { color:var(--mu); font-variant-numeric:tabular-nums; align-self:end; padding:10px 0; }
+.didi-inventory { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:10px; }
+.didi-empty { color:var(--mu); padding:16px; text-align:center; grid-column:1/-1; border:1px dashed var(--ln2); border-radius:var(--r-md); }
+.didi-link { --didi-state:var(--mu); display:grid; gap:10px; padding:14px; min-width:0; width:100%; text-align:start; border:1px solid var(--ln2); border-inline-start:3px solid var(--didi-state); border-radius:var(--r-md); background:var(--s1); color:var(--tx); cursor:pointer; font:inherit; }
+.didi-link[data-state="ok"] { --didi-state:var(--ok); }
+.didi-link[data-state="warn"] { --didi-state:var(--wr); }
+.didi-link[data-state="down"] { --didi-state:var(--er); }
+.didi-link:hover { border-color:var(--ac); background:var(--s2); }
+.didi-link:focus-visible { outline:2px solid var(--ac); outline-offset:3px; }
+.didi-link-title,.didi-link-foot { display:flex; justify-content:space-between; gap:8px; align-items:flex-start; min-width:0; }
+.didi-link-name { font-weight:700; font-size:var(--fs-h3); overflow-wrap:anywhere; min-width:0; }
+.didi-state { display:inline-flex; align-items:center; gap:5px; font-size:var(--fs-small); color:var(--didi-state); white-space:nowrap; }
+.didi-dot { width:8px; height:8px; border-radius:50%; background:currentColor; flex:none; }
+.didi-link-sub { display:flex; flex-wrap:wrap; gap:6px; color:var(--mu); overflow-wrap:anywhere; font-size:var(--fs-small); }
+.didi-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; padding-block:9px; border-block:1px solid var(--ln2); }
+.didi-metric { display:grid; gap:3px; min-width:0; }
+.didi-metric small { font-size:var(--fs-small); font-weight:500; color:var(--mu); }
+.didi-metric bdi { font-size:var(--fs-body); font-family:var(--font-mono); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.didi-detail { color:var(--ac); font-size:var(--fs-small); white-space:nowrap; align-self:end; }
+.didi-map { display:grid; gap:12px; min-width:0; }
+.didi-map-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:12px 14px; background:var(--s2); border:1px solid var(--ln2); border-radius:var(--r-md); }
+.didi-map-local { display:flex; align-items:center; gap:12px; min-width:0; }
+.didi-map-local > div { min-width:0; }
+.didi-map-icon { display:grid; place-items:center; width:40px; height:40px; flex:none; border-radius:var(--r-sm); background:var(--ac-soft); color:var(--ac); }
+.didi-map-icon svg { width:22px; height:22px; }
+.didi-map-address { font-family:var(--font-mono); color:var(--mu); font-size:var(--fs-small); overflow-wrap:anywhere; }
+.didi-map-count { font-size:var(--fs-small); color:var(--mu); }
+.didi-map-count strong { color:var(--tx); font-size:var(--fs-h3); }
+.didi-endpoints { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; max-height:60dvh; overflow:auto; padding:4px; }
+.didi-endpoint { display:grid; gap:8px; align-content:start; min-width:0; border:1px solid var(--ln2); border-radius:var(--r-lg); background:var(--s2); padding:10px; }
+.didi-endpoint header { display:flex; justify-content:space-between; align-items:center; gap:8px; color:var(--mu); font-size:var(--fs-small); flex-wrap:wrap; }
+.didi-endpoint header bdi { color:var(--tx); overflow-wrap:anywhere; font-family:var(--font-mono); font-weight:600; }
+.didi-endpoint-links { display:grid; gap:8px; }
+#dashGrid #dashHero { grid-template-columns:minmax(0,1fr) auto; gap:16px; padding:20px; }
+#dashHero #heroLink { grid-column:1/-1; grid-row:2; min-width:0; }
+#dashHero .hero-lat { grid-column:2; grid-row:1; }
+#app .sidebar-nav .nav-item { margin-block-end:3px; border-radius:var(--r-sm); }
+#app .sidebar-nav .nav-item:hover { transform:none; }
+#app .sidebar-nav .nav-item .didi-nav-meta,#app .drawer-nav .nav-item .didi-nav-meta { margin-inline-start:auto; font-size:var(--fs-small); font-weight:500; max-width:42%; flex:none; color:var(--mu); font-variant-numeric:tabular-nums; }
+#app .nav-item .didi-nav-meta[data-state="ok"] { color:var(--ok); }
+#app .nav-item .didi-nav-meta[data-state="warn"] { color:var(--wr); }
+#app .nav-item .didi-nav-meta[data-state="down"] { color:var(--er); }
+html[data-sb="1"] #app .sidebar .didi-nav-meta { display:none!important; }
+#app .term-wrap { display:flex; flex-direction:column; }
+#app .term-wrap #termBox { flex:1; min-height:0; width:100%; height:auto; overflow:hidden; }
+#app .term-wrap.full { min-height:0; }
+.didi-term-fullbar { display:flex; align-items:center; justify-content:space-between; flex:none; gap:12px; padding:10px 14px; border-block-end:1px solid var(--ln2); background:var(--s2); z-index:2; }
+#app .term-wrap.full .term-overlay { top:58px; }
+#app .term-toolbar { flex-wrap:wrap; }
+@container dash (min-width:850px) {
+  #dashGrid #chartCard,#dashGrid #activityCard { grid-column:span 6; min-width:0; }
+}
+@media (max-width:640px) {
+  #app .didi-overview,#dashGrid #dashHero { padding:12px; }
+  .didi-counts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .didi-filters { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; }
+  .didi-match { grid-column:1/-1; padding:0; }
+  .didi-endpoints { max-height:58dvh; grid-template-columns:minmax(0,1fr); }
+  .didi-link { padding:11px; min-height:44px; }
+  .didi-link-title { flex-wrap:wrap; }
+  #app .term-wrap:not(.full) { min-height:260px; height:50dvh; }
+  #app .term-wrap.full { inset:6px; }
+}
+
 </style>
 
 <style>#licenseCard,#supCard,#proModal,#sentinelLicSection,#supSettingsLink,#bhLicWarn,#bagherLicWarn{display:none!important}</style>
@@ -2097,6 +2178,21 @@
         </div>
       </section>
       <section id="tab-tunnel" role="tabpanel" hidden>
+        <section class="tunnel-card didi-overview" aria-labelledby="didiOverviewTitle">
+          <div class="didi-section-head"><div><h2 id="didiOverviewTitle">Tunnel inventory</h2><span class="didi-fresh" id="didiFresh" role="status">Waiting for data</span></div></div>
+          <div class="didi-counts">
+            <div class="didi-counter"><span>Total tunnels</span><strong id="didiCount-total">—</strong></div>
+            <div class="didi-counter" data-state="ok"><span>Healthy</span><strong id="didiCount-ok">—</strong></div>
+            <div class="didi-counter" data-state="warn"><span>Degraded</span><strong id="didiCount-warn">—</strong></div>
+            <div class="didi-counter" data-state="down"><span>Down</span><strong id="didiCount-down">—</strong></div>
+          </div>
+          <div class="didi-filters">
+            <div class="fg"><label for="didiTunnelSearch">Search tunnels</label><input id="didiTunnelSearch" type="search" class="hashem-input" autocomplete="off"></div>
+            <div class="fg"><label for="didiTunnelFilter">Status</label><select class="hashem-input" id="didiTunnelFilter"><option value="all">All statuses</option><option value="ok">Healthy</option><option value="warn">Degraded</option><option value="down">Down</option></select></div>
+            <span class="didi-match" id="didiMatchCount" data-no-i18n>—</span>
+          </div>
+          <div id="didiTunnelCards" class="didi-inventory"><p class="didi-empty">Waiting for data</p></div>
+        </section>
         <div class="tunnel-card rsc" id="rescueCard" hidden aria-live="polite">
           <div class="rsc-head">
             <span class="rsc-ic" id="rscIc" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l9 4v5c0 5-3.8 8.4-9 9.5C6.8 20.4 3 17 3 12V7l9-4z"/><path d="M9 12l2 2 4-4"/></svg></span>
@@ -4223,7 +4319,7 @@
           </div>
         </div>
       </section>
-      <section id="tab-terminal" role="tabpanel" hidden dir="ltr" lang="en" data-no-i18n>
+      <section id="tab-terminal" role="tabpanel" hidden>
         <div class="tunnel-card">
           <div class="tc-header">
             <p class="tc-title">Terminal</p>
@@ -4238,7 +4334,7 @@
             <button class="hashem-btn hashem-btn-secondary" id="termSearchBtn" title="Search in buffer">Search</button>
             <button class="hashem-btn hashem-btn-secondary" id="termCopyBtn" title="Copy selection">Copy</button>
             <button class="hashem-btn hashem-btn-secondary" id="termClearBtn" title="Clear screen">Clear</button>
-            <button class="hashem-btn hashem-btn-secondary" id="termFullBtn" title="Fullscreen" aria-label="Fullscreen" data-i18n-aria="aria_fullscreen"><svg class="i" aria-hidden="true"><use href="#i-expand"/></svg></button>
+            <button class="hashem-btn hashem-btn-secondary" id="termFullBtn" aria-pressed="false" title="Fullscreen" aria-label="Fullscreen" data-i18n-aria="aria_fullscreen"><svg class="i" aria-hidden="true"><use href="#i-expand"/></svg></button>
             <button class="hashem-btn hashem-btn-danger" id="termKillBtn" title="Kill shell">Kill</button>
           </div>
           <div class="term-search hidden" id="termSearchBar">
@@ -4247,7 +4343,7 @@
             <button class="hashem-btn hashem-btn-secondary" id="termSearchPrev">Prev</button>
             <button class="hashem-btn hashem-btn-ghost" id="termSearchClose" aria-label="Close search" data-i18n-aria="aria_close_search">×</button>
           </div>
-          <div id="termWrap" class="term-wrap"><div id="termBox"></div>
+          <div id="termWrap" class="term-wrap"><div class="didi-term-fullbar" id="termFullBar" hidden><span>Terminal</span><button type="button" id="termFullExit" class="hashem-btn hashem-btn-secondary">Exit fullscreen</button></div><div id="termBox" dir="ltr" lang="en" data-no-i18n></div>
             <div class="term-overlay hidden" id="termOverlay"><div class="term-overlay-card"><b id="termOverlayTitle">Disconnected</b><span id="termOverlaySub" class="qs-hint">Press Connect to open a root shell on this server.</span><button class="hashem-btn hashem-btn-primary" id="termOverlayBtn">Connect</button></div></div>
           </div>
           <div class="term-keys" id="termKeys">
@@ -4256,7 +4352,6 @@
           <div class="term-quick" role="group" aria-label="Hashem quick commands">
             <button data-q="hashem status">Status</button>
             <button data-q="hashem show-panel-url">Panel URL</button>
-            <button data-q="check">GRE Ping</button>
             <button data-q="logs">FRP Logs</button>
             <button data-q="update">Update</button>
           </div>

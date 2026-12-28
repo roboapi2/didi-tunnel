@@ -3,6 +3,18 @@
 Format: newest first. Versions are git tags; every tag has a GitHub release with `checksums.txt`.
 Builds before `v0.1.0` were numbered `panel-rN` (see the releases page).
 
+## v3.3.0 — 2026-12-28
+
+**Didi Tunnel operations workspace: an independent dashboard and tunnel inventory refresh.**
+
+- Group topology by known remote endpoint without hiding individual tunnels; each link displays its own health, engine, latency, throughput and available port data.
+- Add a searchable, status-filtered tunnel inventory, summary counts, stale-data indication and keyboard-focus preservation during updates.
+- Show contextual metrics in the navigation (where available), use responsive chart layouts, and improve mobile spacing and Persian RTL support.
+- Make terminal fullscreen reversible and keep shell output left-to-right while translating surrounding controls. Reuse the existing clipboard fallback.
+- Add unit and browser regression coverage using local fixture data. Existing authentication, entitlement checks, tunnel engines, server configuration and installer behavior are unchanged.
+
+This is independently implemented on Didi Tunnel v3.2.11, not a reconstruction or merge of proprietary Hashem Panel v3.7.0 assets.
+
 ## v3.2.11 — 2026-12-28
 
 **Didi Tunnel maintenance release: dependable recovery alerts, safer dev-channel updates and atomic settings.**
