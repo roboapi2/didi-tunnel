@@ -82,7 +82,8 @@ jobs:
           exit $fail
 
   ui-browser:
-    runs-on: ubuntu-latest
+    # Playwright's pinned Chromium build supports the Ubuntu 24.04 runner.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
