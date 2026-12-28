@@ -1,3 +1,4 @@
+@layer legacy {
 /* Shared utilities: the section label, the mono figure, the icon size. */
   /* Typography scale defaults — normalized rem-based scale */
   h1 { font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: var(--fw-h1); color: var(--tx); letter-spacing: -0.025em; }
@@ -49,7 +50,8 @@
   line-height: 1;
 }
 
-.btn:hover, button:hover:not(:disabled) {
+/* :where: a class of its own (a filled button) keeps its colours under the mouse */
+.btn:hover, :where(button):hover:where(:not(:disabled)) {
   background: var(--sunk);
   border-color: var(--ln2);
 }
@@ -115,7 +117,7 @@ button, a, input, select, textarea, [role="button"], [role="menuitem"] {
 }
 
 /* Utility classes for layout, spacing and typography */
-.u-foot-sub { letter-spacing: .14em; font-size: 12px; opacity: .75; }
+.u-foot-sub { letter-spacing: .14em; font-size: 12px; }
 .u-ml-auto { margin-inline-start: auto; }
 .u-flex-1 { flex: 1; }
 .u-mt-2 { margin-top: 2px; }
@@ -167,7 +169,7 @@ button, a, input, select, textarea, [role="button"], [role="menuitem"] {
 .u-text-center { text-align: center; }
 .u-w-full { width: 100%; }
 .u-col-full { grid-column: 1 / -1; }
-.u-col-span-2 { grid-column: span 2; }
+.u-col-span-2 { grid-column: 1 / -1; }
 .u-ws-normal { white-space: normal; }
 .u-ml-5 { margin-inline-start: 5px; cursor: pointer; }
 .u-hint-12 { font-size: 12px; color: var(--mu); }
@@ -193,4 +195,5 @@ button, a, input, select, textarea, [role="button"], [role="menuitem"] {
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) { min-height: 44px; min-width: 44px; }
   .u-check-row, label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 44px; }
   input[type="checkbox"], input[type="radio"] { min-width: 24px; min-height: 24px; }
+}
 }
