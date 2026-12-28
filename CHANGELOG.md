@@ -3,6 +3,17 @@
 Format: newest first. Versions are git tags; every tag has a GitHub release with `checksums.txt`.
 Builds before `v0.1.0` were numbered `panel-rN` (see the releases page).
 
+## v3.2.11 — 2026-12-28
+
+**Didi Tunnel maintenance release: dependable recovery alerts, safer dev-channel updates and atomic settings.**
+
+- Report settled link recovery when the per-link alert cooldown expires; suppress stale recovery notifications when the link goes down again.
+- Stop automatic dev-channel updates when a dev release cannot be resolved, rather than silently falling back to the stable download.
+- Save alert, performance, automatic pool and carrier-swap settings using private temporary files and atomic replacement.
+- Add regression tests for recovery alerts, missing dev releases and settings-file replacement.
+
+This release is maintained independently from the existing Didi Tunnel v3.2.10 source; it is not an upstream Hashem Panel v3.7.0 source merge. No new tunnel engine or installer changes.
+
 ## v3.2.10 — 2026-11-24
 
 **The cluster shares users by the traffic each server really carries, has a failover mode, and keeps the domain right when the server that writes it is cut off; every tunnel stands on its own; GRE addresses do not clash.** Run `hashem update` on every server: the cluster's new modes need every hub on this version.
