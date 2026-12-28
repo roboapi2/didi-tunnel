@@ -66,10 +66,42 @@ func TestFlappingIsRateLimitedPerLink(t *testing.T) {
 		t.Fatal("first flap alerts")
 	}
 	if ev := tr.observe(alT0.Add(20*time.Second), []linkSnap{lsUp("a"), lsUp("b")}, c); len(ev) != 0 {
-		t.Fatalf("recovery within the gap is suppressed: %v", ev)
+		t.Fatalf("no immediate recovery alert in the quiet period: %v", ev)
 	}
 	if ev := tr.observe(alT0.Add(30*time.Second), []linkSnap{lsUp("a"), lsDown("b")}, c); len(ev) != 1 || ev[0].Link != "b" {
 		t.Fatalf("another link is not affected by a's gap: %v", ev)
+	}
+}
+
+func TestRecoveryReportedAfterQuietPeriod(t *testing.T) {
+	tr := newAlertTracker()
+	c := alertConfig{MinGapSec: 120}
+	tr.observe(alT0, []linkSnap{lsUp("a")}, c)
+	tr.observe(alT0.Add(10*time.Second), []linkSnap{lsDown("a")}, c)
+	if ev := tr.observe(alT0.Add(20*time.Second), []linkSnap{lsUp("a")}, c); len(ev) != 0 {
+		t.Fatalf("recovery should wait for the quiet period: %+v", ev)
+	}
+	if got := tr.lastState("a"); got != stateHealthy {
+		t.Fatalf("resource readers must see the actual current state, got %q", got)
+	}
+	ev := tr.observe(alT0.Add(130*time.Second), []linkSnap{lsUp("a")}, c)
+	if len(ev) != 1 || ev[0].From != stateDown || ev[0].To != stateHealthy {
+		t.Fatalf("settled recovery missing or wrong: %+v", ev)
+	}
+	if ev := tr.observe(alT0.Add(250*time.Second), []linkSnap{lsUp("a")}, c); len(ev) != 0 {
+		t.Fatalf("recovery must not repeat: %+v", ev)
+	}
+}
+
+func TestPendingRecoveryCancelledIfLinkGoesDownAgain(t *testing.T) {
+	tr := newAlertTracker()
+	c := alertConfig{MinGapSec: 120}
+	tr.observe(alT0, []linkSnap{lsUp("a")}, c)
+	tr.observe(alT0.Add(10*time.Second), []linkSnap{lsDown("a")}, c)
+	tr.observe(alT0.Add(20*time.Second), []linkSnap{lsUp("a")}, c)
+	tr.observe(alT0.Add(30*time.Second), []linkSnap{lsDown("a")}, c)
+	if ev := tr.observe(alT0.Add(130*time.Second), []linkSnap{lsDown("a")}, c); len(ev) != 0 {
+		t.Fatalf("a cancelled recovery must not trigger a repeat down alert: %+v", ev)
 	}
 }
 

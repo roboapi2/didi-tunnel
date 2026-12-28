@@ -141,6 +141,37 @@ func TestLatestReleaseTagDev(t *testing.T) {
 	}
 }
 
+func TestPanelUpdateDoesNotLeaveDevChannel(t *testing.T) {
+	withTmpConfig(t)
+	if err := saveUpdateChannel(channelDev); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		rels []ghRelease
+		err  error
+	}{
+		{name: "api unavailable", err: errors.New("release list unavailable")},
+		{name: "only stable", rels: []ghRelease{{Tag: "v3.7.0"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			swapFetchers(t, canned(tc.rels, tc.err), func() (string, error) {
+				t.Fatal("dev update must not resolve the stable latest tag")
+				return "", nil
+			})
+			oldClient := updateClient
+			updateClient = &http.Client{Transport: tgRT(func(*http.Request) (*http.Response, error) {
+				t.Fatal("dev update must not download any asset")
+				return nil, errors.New("unexpected download")
+			})}
+			t.Cleanup(func() { updateClient = oldClient })
+			if _, code, err := panelUpdate("", "test", ""); code != "E-UPDATE-01" || err == nil {
+				t.Fatalf("expected release lookup error, got code=%q err=%v", code, err)
+			}
+		})
+	}
+}
+
 func TestUpdateAvailableMatrix(t *testing.T) {
 	cases := []struct {
 		cur, latest, ch string

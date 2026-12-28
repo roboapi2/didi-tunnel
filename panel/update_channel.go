@@ -233,7 +233,10 @@ func fetchLatestTag() (string, error) {
 // latestReleaseTag returns the newest release tag of the active channel.
 // Empty string = could not determine (offline / rate-limited / none yet).
 func latestReleaseTag() (string, error) {
-	ch := updateChannel()
+	return latestReleaseTagForChannel(updateChannel())
+}
+
+func latestReleaseTagForChannel(ch string) (string, error) {
 	rels, err := releasesFetcher()
 	if err == nil {
 		if tag := pickChannelTag(ch, rels); tag != "" && validTag(tag) {
