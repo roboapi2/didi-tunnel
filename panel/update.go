@@ -85,9 +85,17 @@ func panelUpdate(tag, who, ip string) (panelUpdateResult, string, error) {
 		return panelUpdateResult{}, "E-UPDATE-01", errors.New("unexpected release tag")
 	}
 	latest := tag
+	ch := updateChannel()
 	if !explicit {
-		latest, _ = latestReleaseTag()
+		var lookupErr error
+		latest, lookupErr = latestReleaseTagForChannel(ch)
 		if latest == "" {
+			if ch == channelDev {
+				if lookupErr != nil {
+					return panelUpdateResult{}, "E-UPDATE-01", fmt.Errorf("could not check dev releases: %w", lookupErr)
+				}
+				return panelUpdateResult{}, "E-UPDATE-01", errors.New("no dev release found; update cancelled")
+			}
 			latest = "latest"
 		}
 		if latest != "latest" && !validTag(latest) {
@@ -101,7 +109,7 @@ func panelUpdate(tag, who, ip string) (panelUpdateResult, string, error) {
 	// never install something that is not newer than what is running
 	// (e.g. a stable host must not be "updated" to an older tag) —
 	// unless the operator picked the tag, which is how a downgrade works
-	if !explicit && latest != "latest" && !updateAvailable(panelVersion, latest, updateChannel()) {
+	if !explicit && latest != "latest" && !updateAvailable(panelVersion, latest, ch) {
 		return already, "", nil
 	}
 

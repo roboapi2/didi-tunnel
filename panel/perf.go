@@ -204,11 +204,7 @@ func saveAutoPoolState(st autoPoolState) error {
 	if err != nil {
 		return err
 	}
-	tmp := autoPoolStatePath() + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, autoPoolStatePath())
+	return replacePrivateConfigFile(autoPoolStatePath(), data)
 }
 
 // effectivePoolValues returns the poolCount / maxPoolCount every frps/frpc writer must use.
@@ -295,7 +291,6 @@ func liveTCPMux() string {
 }
 
 func savePerfConfig(c perfConfig) error {
-	_ = os.MkdirAll(configDir, 0700)
 	if c.FRPMaxPool <= 0 {
 		c.FRPMaxPool = 60
 	}
@@ -303,7 +298,7 @@ func savePerfConfig(c perfConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(perfConfigPath(), append(data, '\n'), 0600)
+	return replacePrivateConfigFile(perfConfigPath(), append(data, '\n'))
 }
 
 func effectivePerfConfig() (perfConfig, map[string]bool) {

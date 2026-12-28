@@ -358,7 +358,7 @@ func saveSwapState(id int, carrier string) {
 	}
 	m[id] = carrier
 	if data, err := json.MarshalIndent(m, "", "  "); err == nil {
-		_ = os.WriteFile(swapStatePath(), data, 0600)
+		_ = replacePrivateConfigFile(swapStatePath(), data)
 	}
 }
 

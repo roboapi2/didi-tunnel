@@ -53,12 +53,11 @@ func loadAlertConfig() alertConfig {
 }
 
 func saveAlertConfig(c alertConfig) error {
-	_ = os.MkdirAll(configDir, 0700)
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(alertConfigPath(), b, 0600)
+	return replacePrivateConfigFile(alertConfigPath(), b)
 }
 
 func validWebhookURL(u string) bool {
@@ -78,13 +77,14 @@ type linkSnap struct {
 
 type alertTracker struct {
 	mu       sync.Mutex
-	last     map[string]string
+	last     map[string]string // most recent observation, including suppressed changes
+	reported map[string]string // baseline visible to the alert recipient
 	lastSent map[string]time.Time
 	primed   bool
 }
 
 func newAlertTracker() *alertTracker {
-	return &alertTracker{last: map[string]string{}, lastSent: map[string]time.Time{}}
+	return &alertTracker{last: map[string]string{}, reported: map[string]string{}, lastSent: map[string]time.Time{}}
 }
 
 func isAlertWorthy(from, to string, degraded bool) bool {
@@ -102,6 +102,7 @@ func (t *alertTracker) reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.last = map[string]string{}
+	t.reported = map[string]string{}
 	t.lastSent = map[string]time.Time{}
 	t.primed = false
 }
@@ -117,21 +118,26 @@ func (t *alertTracker) observe(now time.Time, links []linkSnap, cfg alertConfig)
 			continue
 		}
 		seen[l.Name] = true
-		prev := t.last[l.Name]
 		t.last[l.Name] = l.State
-		if !t.primed || prev == l.State || !isAlertWorthy(prev, l.State, cfg.NotifyDegrad) {
+		prev := t.reported[l.Name]
+		if !t.primed || prev == "" || !isAlertWorthy(prev, l.State, cfg.NotifyDegrad) {
+			t.reported[l.Name] = l.State
 			continue
 		}
 		gap := time.Duration(cfg.MinGapSec) * time.Second
-		if now.Sub(t.lastSent[l.Name]) < gap && !t.lastSent[l.Name].IsZero() {
-			continue // flapping: suppress, state is still recorded
+		if sent := t.lastSent[l.Name]; !sent.IsZero() && now.Sub(sent) < gap {
+			// Retain the recipient's baseline. Once the quiet period ends,
+			// report the current state if it still differs from that baseline.
+			continue
 		}
+		t.reported[l.Name] = l.State
 		t.lastSent[l.Name] = now
 		out = append(out, alertEvent{Link: l.Name, From: prev, To: l.State, Why: l.Why, At: now.UTC().Format(time.RFC3339), Tunnel: l.Tunnel})
 	}
 	for k := range t.last {
 		if !seen[k] {
 			delete(t.last, k)
+			delete(t.reported, k)
 			delete(t.lastSent, k)
 		}
 	}
